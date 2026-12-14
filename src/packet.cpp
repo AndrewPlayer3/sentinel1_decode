@@ -347,16 +347,16 @@ CF_VEC_1D L0Packet::get_replica_chirp() const
     int num_range = 2 * _num_quads;
 
     double txpsf = get_start_frequency();
-    double txprr = get_tx_ramp_rate();
-    double txpl  = get_pulse_length();
+    double txprr = get_tx_ramp_rate() * (1000000 / 1e-6);
+    double txpl  = get_pulse_length() * 1e-6;
 
     double phi_1 = txpsf;
     double phi_2 = txprr * 0.5;
 
     int range_dec   = _secondary_header.at("range_decimation");
-    int num_samples = int(floor(RANGE_DECIMATION[range_dec] * txpl));
+    int num_samples = int(floor(RANGE_DECIMATION[range_dec] * txpl * 1e+6));
 
-    D_VEC_1D  time = linspace(0.0, txpl, num_samples);
+    D_VEC_1D  time = linspace(-txpl/2, txpl/2, num_samples);
 
     int rep_len = num_range + 2 * num_samples;
     int min_index = int(floor((rep_len - num_samples)/2));
