@@ -2,6 +2,7 @@
 #include <stdexcept>
 
 
+
 CF_VEC_1D get_reference_function(const CF_VEC_1D& replica_chirp)
 {
     CF_VEC_1D reference = replica_chirp;
@@ -120,6 +121,7 @@ void check_grid(const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
 }
 }
 
+
 FrequencyUFRResult azimuth_frequency_ufr(
     CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
     double dc_rate, double prf, double bd)
@@ -129,6 +131,7 @@ FrequencyUFRResult azimuth_frequency_ufr(
     const int n = data.size(), nr = dc.size();
     const double df = prf / n;
     const double tb = n / prf;
+
     D_VEC_1D widths(nr);
     double lo = INFINITY, hi = -INFINITY;
     for (int r = 0; r < nr; ++r)
@@ -136,7 +139,12 @@ FrequencyUFRResult azimuth_frequency_ufr(
         const double b = std::min(bd, -ka[r] * prf / (ks - ka[r]));
         const double td = -b / ka[r];
         widths[r] = td * (ks - ka[r]) / ks;  // seconds
-        const double bs = ks * (tb - td) + b;
+
+        const double nominal_bs = ks * (tb - td) + b;
+        const double required_bs = 2.0 * b + std::abs(ka[r]) * (TARGET_DURATION - tb);
+        const double max_bs = ks * tb + prf;
+        const double bs = std::min(max_bs, std::max(nominal_bs, required_bs));
+
         if (!(bs > b)) throw std::invalid_argument("Burst shorter than target aperture");
         lo = std::min(lo, dc[r] - bs / 2);
         hi = std::max(hi, dc[r] + bs / 2);
@@ -183,6 +191,7 @@ FrequencyUFRResult azimuth_frequency_ufr(
     return result;
 }
 
+
 CF_VEC_2D azimuth_time_ufr(
     const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
     double dc_rate, double prf, double bd, double df)
@@ -203,8 +212,11 @@ CF_VEC_2D azimuth_time_ufr(
         linear[r] = (kt[r] + ka[r]) * (-dc[r] / ka[r]);
     }
 
-    const double duration = tb - (n * df - 2 * widths[ref]) / ka[ref];
+    const double available_duration = tb - (n * df - 2 * widths[ref]) / ka[ref];
+    const double duration = std::min(available_duration, TARGET_DURATION);
+
     if (!(duration > 0)) throw std::invalid_argument("Invalid focused time extent");
+
     const int out = std::max(int(std::round(prf * tb)), int(std::ceil(duration * bd)));
     const double start = center - duration / 2;
     const int first = int(std::floor(start / dt)) - 1;

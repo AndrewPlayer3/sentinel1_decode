@@ -11,6 +11,10 @@
 #include "packet.h"
 #include "state_vectors.h"
 
+const double BURST_CYCLE_TIME = 2.758273;
+const double DESIRED_OVERLAP = 0.100; // seconds
+const double TARGET_DURATION = BURST_CYCLE_TIME + DESIRED_OVERLAP;
+
 CF_VEC_1D pulse_compression(
     const CF_VEC_1D& signal,
     const CF_VEC_1D& reference
