@@ -100,18 +100,12 @@ CF_VEC_1D get_deramping_signal(
     const double& doppler_centroid_rate,
     const double& burst_duration
 ) {
-    D_VEC_1D az_time = linspace(0.0, burst_duration, num_az_samples);
-
     CF_VEC_1D deramping_signal(num_az_samples);
-
-    std::transform(
-        az_time.begin(), az_time.end(),
-            deramping_signal.begin(),
-                [doppler_centroid_rate, burst_duration] (double& t) {
-                    return std::exp(I * PI * doppler_centroid_rate * std::pow(t - (0.5 * burst_duration), 2.0));
-                }
-    );
-
+    for (int i = 0; i < num_az_samples; ++i)
+    {
+        const double t = (i - num_az_samples / 2) * burst_duration / num_az_samples;
+        deramping_signal[i] = std::polar(1.0, PI * doppler_centroid_rate * t * t);
+    }
     return deramping_signal;
 }
 
@@ -158,7 +152,7 @@ D_VEC_1D get_doppler_centroid(
     double prf = 1.0 / (first_packet.get_pri() * 1e-6);
     double initial_time = rng_times[0];
 
-    CF_VEC_2D precoditioned_burst = dce_preconditioning(range_compressed, doppler_centroid_rate, 1.06);
+    CF_VEC_2D precoditioned_burst = dce_preconditioning(range_compressed, doppler_centroid_rate, burst_duration);
     D_VEC_1D  wrapped_estimates   = get_wrapped_estimates(precoditioned_burst, prf);
     D_VEC_1D  fine_dc_estimates(num_rng_blocks);
 

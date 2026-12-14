@@ -24,27 +24,20 @@ std::pair<PACKET_VEC_2D, int> get_azimuth_blocks(
     PACKET_VEC_1D& packets
 );
 
-CF_VEC_2D azimuth_frequency_ufr(
-    CF_VEC_2D& range_compressed,
-    D_VEC_1D&  dc_estimates,
-    L0Packet&  initial_packet,
-    const double& dc_rate,
-    const double& burst_duration,
-    const double& prf,
-    const double& processing_bandwidth  // B_d
-);
+struct FrequencyUFRResult
+{
+    CF_VEC_2D data;
+    D_VEC_1D frequencies;
+    double df;
+};
+
+FrequencyUFRResult azimuth_frequency_ufr(
+    CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
+    double dc_rate, double prf, double bd);
 
 CF_VEC_2D azimuth_time_ufr(
-    CF_VEC_2D& range_compressed,
-    D_VEC_1D&  dc_estimates,
-    D_VEC_2D&  az_fm_rate,
-    L0Packet&  initial_packet,
-    const double& dc_rate,
-    const double& burst_duration,
-    const double& prf,
-    const double& processing_bandwidth,  // B_d
-    const int&    swath_number
-);
+    const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
+    double dc_rate, double prf, double bd, double df);
 
 D_VEC_1D get_effective_velocities(
     const D_VEC_1D& position,

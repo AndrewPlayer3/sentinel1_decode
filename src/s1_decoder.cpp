@@ -546,7 +546,8 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
     D_VEC_1D range_freqs = linspace(-range_dec_sample_rate / 2, range_dec_sample_rate / 2, num_samples);
     D_VEC_1D az_freqs(num_packets);
     D_VEC_1D doppler_centroid(num_samples);
-    D_VEC_2D az_fm_rate;
+    D_VEC_1D az_fm_rate(num_samples);
+    double df = prf / num_packets;
 
     if (tops_mode)
     {
@@ -560,18 +561,21 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
             30
         );
 
-        radar_data = azimuth_frequency_ufr(
-            radar_data,
-            doppler_centroid,
-            first_packet,
-            dc_rate,
-            burst_length_seconds,
-            prf,
-            doppler_bandwidth
-        );
+        const auto state = _state_vectors.interpolate(t0 + (num_packets / 2) * pri);
+        const auto& v = state.velocity;
+        const auto vr = get_effective_velocities(
+            state.position, std::hypot(v[0], v[1], v[2]), slant_ranges);
+        for (int j = 0; j < num_samples; ++j)
+            az_fm_rate[j] = -2 * vr[j] * vr[j] / (WAVELENGTH * slant_ranges[j]);
 
+        auto unfolded = azimuth_frequency_ufr(
+            radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth);
+        radar_data = std::move(unfolded.data);
+        az_freqs = std::move(unfolded.frequencies);
+        df = unfolded.df;
+        t0 += (num_packets / 2) * pri;
+        time_delta = 0.0;
         num_packets = radar_data.size();
-        time_delta /= double(num_packets) / double(packets.size());
     }
 
     D_VEC_2D positions(num_packets, D_VEC_1D(3));
@@ -593,16 +597,10 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
     std::vector<fftw_plan> forward_plans = get_fftw_plans(radar_data);
     std::vector<fftw_plan> inverse_plans = get_fftw_plans(radar_data, FFTW_BACKWARD);
 
-    if (tops_mode)
-    {
-        double num_replicas = std::abs(dc_rate * burst_length_seconds / prf);
-        az_fm_rate = D_VEC_2D(num_packets, D_VEC_1D(num_samples));
-        az_freqs = linspace(-num_replicas*prf/2, num_replicas*prf/2, num_packets);
-    }
-    else
-    {
+    if (!tops_mode)
         az_freqs = linspace(-prf/2, prf/2, num_packets);
-    }
+
+    const D_VEC_1D frequency_offset(num_samples, 0.0);
 
     std::cout << "Azimuth Compressing" << std::endl;
 
@@ -634,7 +632,7 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
             effective_velocities,
             slant_ranges,
             range_freqs,
-            doppler_centroid,
+            frequency_offset,
             az_freqs[i]
         );
 
@@ -657,20 +655,13 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
 
         for (int j = 0; j < num_samples; j++)
         {
-            double v_rel = effective_velocities[j];
             double rcmc_factor = rcmc_factors[j];
             double slant_range = slant_ranges[j];
 
-            std::complex<double> time_correction = std::exp( 2.0 * I * PI * (az_freqs[i] + doppler_centroid[j]) * time_corrections[j] );
+            std::complex<double> time_correction = std::exp( 2.0 * I * PI * az_freqs[i] * time_corrections[j] );
 
             std::complex<double> az_filter = 
                 std::exp(4.0 * I * PI * slant_range * rcmc_factor / WAVELENGTH) * time_correction;
-
-            if (tops_mode) 
-            {
-                az_fm_rate[i][j] = 
-                    -2 * std::pow(v_rel, 2.0) * std::pow(rcmc_factors[j], 3.0) / (WAVELENGTH * slant_range);
-            }
 
             range_line[j] *= az_filter;
         }
@@ -684,16 +675,7 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
     if (tops_mode)
     {
         radar_data = azimuth_time_ufr(
-            radar_data,
-            doppler_centroid,
-            az_fm_rate,
-            first_packet,
-            dc_rate,
-            burst_length_seconds,
-            prf,
-            doppler_bandwidth,
-            swath_number
-        );
+            radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth, df);
         num_packets = radar_data.size();
     }
 

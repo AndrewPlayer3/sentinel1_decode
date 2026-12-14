@@ -1,4 +1,5 @@
 #include "image_formation.h"
+#include <stdexcept>
 
 
 CF_VEC_1D get_reference_function(const CF_VEC_1D& replica_chirp)
@@ -84,307 +85,164 @@ std::pair<PACKET_VEC_2D, int> get_azimuth_blocks(PACKET_VEC_1D& packets)
 }
 
 
-CF_VEC_1D get_tiled_signal(CF_VEC_1D& signal, const double& num_replicas)
+namespace {
+int wrap_bin(int k, int n)
 {
-    int num_az = signal.size();
-    int shape = std::floor(num_replicas * num_az);
-    int offset = std::floor(num_replicas);
-
-    CF_VEC_1D tiled_signal(shape);
-
-    // Mosaic `floor(num_replicas)` times
-    for (int i = 0; i < offset; i++)
-    {
-        std::transform(
-            signal.begin(), signal.end(),
-                tiled_signal.begin() + i * num_az,
-                    [] (std::complex<double>& sample) {
-                        return sample;
-                    }
-        );
-    }
-
-    // If `num_replicas` isn't a whole number, tile the remaining percentage after `floor(num_replicas)`
-    if (std::floor(num_replicas) != num_replicas)
-    {
-        int num_samples = std::floor((num_replicas - std::floor(num_replicas)) * num_az);
-
-        std::transform(
-            signal.begin(), signal.begin() + num_samples,
-                tiled_signal.begin() + offset * num_az,
-                    [] (std::complex<double>& sample) {
-                        return sample;
-                    }
-        );
-    }
-
-    return tiled_signal;
+    const int rem = k % n;
+    return rem < 0 ? rem + n : rem;
 }
 
-
-CF_VEC_2D azimuth_frequency_ufr(
-    CF_VEC_2D& range_compressed,
-    D_VEC_1D&  dc_estimates,
-    L0Packet&  initial_packet,
-    const double& dc_rate,
-    const double& burst_duration,
-    const double& prf,
-    const double& doppler_bandwidth  // B_d
-) {
-    int num_az = range_compressed.size();
-    int num_rng = range_compressed[0].size();
-
-    range_compressed = transpose(range_compressed);
-
-    compute_axis_dft_in_place(range_compressed, 0, 1, false);
-    fftshift_in_place(range_compressed);
-
-    double num_replicas = std::abs(dc_rate * burst_duration / prf);
-    double bandwidth = num_replicas * prf / 2.0;  // B_s
-
-    int shape = std::floor(num_replicas * num_az);
-    int mid = shape / 2;
-    int start = mid - (std::floor(doppler_bandwidth) / 2);
-    int end = mid + (std::floor(doppler_bandwidth) / 2);
-
-    std::cout << "-------------------------------------------------" << std::endl;
-    std::cout << "Computing Azimuth Frequency UFR with Parameters: " << std::endl;
-    std::cout << "PRF: " << prf << std::endl;
-    std::cout << "DC Rate: " << dc_rate << std::endl;
-    std::cout << "Burst Duration: " << burst_duration << std::endl;
-    std::cout << "Number of Spectral Replicas: " << num_replicas << std::endl;
-    std::cout << "Ramp Signal Bandwidth: " << bandwidth << std::endl;
-    std::cout << "Output Shape: " << shape << std::endl;
-    std::cout << "Low Pass Filter Center: " << mid << std::endl;
-    std::cout << "Low Pass Filter Start Index: " << start << std::endl;
-    std::cout << "Low Pass Filter End Index: " << end << std::endl;
-    std::cout << "-------------------------------------------------" << std::endl;
-
-    D_VEC_1D  az_freqs = linspace(-bandwidth, bandwidth, shape);
-    CF_VEC_2D ufr_output(num_rng, CF_VEC_1D(shape));
-
+void lowpass(CF_VEC_2D& rows, const D_VEC_1D& widths, double spacing, int offset)
+{
+    const int m = rows.front().size();
+    compute_axis_dft_in_place(rows, 0, 1, false);
     #pragma omp parallel for
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
+    for (int r = 0; r < static_cast<int>(rows.size()); ++r)
+        for (int j = 0; j < m; ++j)
+            if (std::min(j, m - j) * spacing > widths[offset + r] / 2)
+                rows[r][j] = 0.0;
+    compute_axis_dft_in_place(rows, 0, 1, true);
+}
+
+void check_grid(const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
+                double ks, double prf, double bd)
+{
+    if (data.size() < 3 || dc.empty() || ka.size() != dc.size() ||
+        !(ks > 0 && prf > 0 && bd > 0 && bd < prf) ||
+        !std::isfinite(ks) || !std::isfinite(prf))
+        throw std::invalid_argument("Invalid TOPS grid or steering rate (expected dc_rate < 0)");
+    for (const auto& row : data)
+        if (row.size() != dc.size())
+            throw std::invalid_argument("UFR range dimensions disagree");
+    for (size_t r = 0; r < dc.size(); ++r)
+        if (!std::isfinite(dc[r]) || !std::isfinite(ka[r]) || ka[r] >= 0)
+            throw std::invalid_argument("Expected finite centroid and negative azimuth FM rate");
+}
+}
+
+FrequencyUFRResult azimuth_frequency_ufr(
+    CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
+    double dc_rate, double prf, double bd)
+{
+    const double ks = -dc_rate;
+    check_grid(data, dc, ka, ks, prf, bd);
+    const int n = data.size(), nr = dc.size();
+    const double df = prf / n;
+    const double tb = n / prf;
+    D_VEC_1D widths(nr);
+    double lo = INFINITY, hi = -INFINITY;
+    for (int r = 0; r < nr; ++r)
     {
-        // Mosaic Signal
-        ufr_output[rng_line] = get_tiled_signal(range_compressed[rng_line], num_replicas);
-
-        //Apply De-ramping
-        for (int az_line = 0; az_line < shape; az_line++)
-        {
-            std::complex<double> sample = ufr_output[rng_line][az_line];
-            std::complex<double> deramp = 
-                std::exp(-I * PI * (1 / dc_rate) * std::pow(az_freqs[az_line], 2.0));
-
-            ufr_output[rng_line][az_line] = deramp * sample;
-        }
+        const double b = std::min(bd, -ka[r] * prf / (ks - ka[r]));
+        const double td = -b / ka[r];
+        widths[r] = td * (ks - ka[r]) / ks;  // seconds
+        const double bs = ks * (tb - td) + b;
+        if (!(bs > b)) throw std::invalid_argument("Burst shorter than target aperture");
+        lo = std::min(lo, dc[r] - bs / 2);
+        hi = std::max(hi, dc[r] + bs / 2);
     }
 
-    // Low-pass Filter
-    compute_axis_dft_in_place(ufr_output, 0, 1, false);
+    const int first = std::floor(lo / df);
+    const int last = std::ceil(hi / df);
+    const int base = n * static_cast<int>(std::floor(lo / prf));
+    const int m = n * static_cast<int>(std::ceil(hi / prf)) - base;
+    const int count = last - first;
 
-    #pragma omp parallel for
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
+    std::rotate(data.begin(), data.begin() + n / 2, data.end());
+    compute_axis_dft_in_place(data, 0, 0, false);
+
+    FrequencyUFRResult result{CF_VEC_2D(count, CF_VEC_1D(nr)), D_VEC_1D(count), df};
+
+    for (int offset = 0; offset < nr; offset += 256)
     {
-        for (int az_line = 0; az_line < shape; az_line++)
-        {
-            if (az_line < end-start)
+        const int stop = std::min(nr, offset + 256);
+        CF_VEC_2D rows(stop - offset, CF_VEC_1D(m));
+        #pragma omp parallel for
+        for (int r = offset; r < stop; ++r)
+            for (int j = 0; j < m; ++j)
             {
-                ufr_output[rng_line][az_line] = ufr_output[rng_line][start + az_line];
+                const int k = base + j;
+                const double f = k * df - dc[r];
+                rows[r - offset][j] = data[wrap_bin(k, n)][r] * std::polar(1.0, PI * f * f / ks);
             }
-            else
+        lowpass(rows, widths, 1.0 / (m * df), offset);
+
+        #pragma omp parallel for
+        for (int k = first; k < last; ++k)
+        {
+            const int i = wrap_bin(k, count);
+            result.frequencies[i] = k * df;
+            for (int r = offset; r < stop; ++r)
             {
-                ufr_output[rng_line][az_line] = 0.0;
+                const double f = k * df - dc[r];
+                result.data[i][r] = rows[r - offset][k - base] * std::polar(double(count) / n, -PI * f * f / ks);
             }
         }
     }
-
-    compute_axis_dft_in_place(ufr_output, 0, 1, true);
-
-    #pragma omp parallel for
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
-    {
-        // Apply Re-ramping
-        for (int az_line = 0; az_line < shape; az_line++)
-        {
-            std::complex<double> sample = ufr_output[rng_line][az_line];
-            std::complex<double> reramp = 
-                std::exp(I * PI * (1 / dc_rate) * std::pow(az_freqs[az_line], 2.0));
-
-            ufr_output[rng_line][az_line] = reramp * sample;
-        }
-    }
-
-    return transpose(ufr_output);
+    data.clear();
+    return result;
 }
-
 
 CF_VEC_2D azimuth_time_ufr(
-    CF_VEC_2D& azimuth_compressed,
-    D_VEC_1D&  dc_estimates,
-    D_VEC_2D& az_fm_rate,
-    L0Packet&  initial_packet,
-    const double& dc_rate,
-    const double& burst_duration,
-    const double& prf,
-    const double& doppler_bandwidth,  // B_d
-    const int&    swath_number
-) {
-    az_fm_rate = transpose(az_fm_rate);
-    azimuth_compressed = transpose(azimuth_compressed);
-
-    int num_az = azimuth_compressed[0].size();
-    int num_rng = azimuth_compressed.size();
-
-    double num_replicas = std::abs(dc_rate * burst_duration / prf);
-    double bandwidth = (num_replicas * prf) - doppler_bandwidth;
-
-    double ka_mean = std::abs(std::accumulate(az_fm_rate[0].begin(), az_fm_rate[0].end(), 0.0)) / num_az;
-    double focused_time = burst_duration + ((bandwidth - (2 * doppler_bandwidth)) / ka_mean);
-    double n_ref = dc_estimates[num_rng / 2] / az_fm_rate[num_az / 2][num_rng / 2];
-
-    if (swath_number != 11)
+    const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
+    double dc_rate, double prf, double bd, double df)
+{
+    const double ks = -dc_rate;
+    check_grid(data, dc, ka, ks, prf, bd);
+    if (!(df > 0 && std::isfinite(df))) throw std::invalid_argument("Invalid Doppler spacing");
+    const int n = data.size(), nr = dc.size();
+    const double dt = 1.0 / (n * df);
+    const double tb = 1.0 / df; // no frequency decimation
+    const int ref = nr / 2;
+    const double center = -dc[ref] / ka[ref];
+    D_VEC_1D widths(nr), kt(nr), linear(nr);
+    for (int r = 0; r < nr; ++r)
     {
-        focused_time *= 0.9;
-    }
-    else
-    {
-        focused_time *= 1.05;
+        widths[r] = std::min(bd, -ka[r] * prf / (ks - ka[r]));
+        kt[r] = -ka[r] * ks / (ks - ka[r]);
+        linear[r] = (kt[r] + ka[r]) * (-dc[r] / ka[r]);
     }
 
-    int num_pos_tiles = std::ceil((n_ref + focused_time / 2) / burst_duration);
-    int num_neg_tiles = std::floor((n_ref - focused_time / 2) / burst_duration);
-    int num_tiles = num_pos_tiles - num_neg_tiles;
+    const double duration = tb - (n * df - 2 * widths[ref]) / ka[ref];
+    if (!(duration > 0)) throw std::invalid_argument("Invalid focused time extent");
+    const int out = std::max(int(std::round(prf * tb)), int(std::ceil(duration * bd)));
+    const double start = center - duration / 2;
+    const int first = int(std::floor(start / dt)) - 1;
+    const int m = int(std::ceil(duration / dt)) + 4;
+    auto phase = [&](int r, double t) {
+        return PI * t * (2 * linear[r] - kt[r] * t);
+    };
+    CF_VEC_2D result(out, CF_VEC_1D(nr));
 
-    int output_extension = swath_number == 11 ? 
-                             std::floor(doppler_bandwidth * 1.15) 
-                             : 
-                             std::floor(doppler_bandwidth * 0.26);
-    int output_shape = std::floor(prf * burst_duration);
-    int downsample_shape = output_shape + output_extension;
-    int shape = num_tiles * num_az;
-    int mid = shape / 2;
-    int start = mid - bandwidth / 2;
-    int end = mid + bandwidth / 2;
-
-    std::cout << "-------------------------------------------------" << std::endl;
-    std::cout << "Computing Azimuth Time UFR with Parameters: " << std::endl;
-    std::cout << "PRF: " << prf << std::endl;
-    std::cout << "DC Rate: " << dc_rate << std::endl;
-    std::cout << "Burst Duration: " << burst_duration << std::endl;
-    std::cout << "Doppler Bandwidth: " << doppler_bandwidth << std::endl;
-    std::cout << "Ramp Signal Bandwidth: " << bandwidth << std::endl;
-    std::cout << "Focused Time: " << focused_time << std::endl;
-    std::cout << "Reference Time: " << n_ref << std::endl;
-    std::cout << "Mean Azimuth FM Rate: " << ka_mean << std::endl;
-    std::cout << "Number of Freq Spectral Replicas: " << num_replicas << std::endl;
-    std::cout << "Number of Time Spectral Replicas: " << num_tiles << std::endl;
-    std::cout << "Tiled Shape: " << shape << std::endl;
-    std::cout << "Low Pass Filter Center: " << mid << std::endl;
-    std::cout << "Low Pass Filter Start Index: " << start << std::endl;
-    std::cout << "Low Pass Filter End Index: " << end << std::endl;
-    std::cout << "Downsample Shape: " << downsample_shape << std::endl;
-    std::cout << "Output Shape: " << output_shape << std::endl;
-    std::cout << "-------------------------------------------------" << std::endl;
-
-    D_VEC_1D az_times = linspace(-focused_time / 2, focused_time / 2, shape);
-
-    CF_VEC_2D ufr_intermediate(num_rng, CF_VEC_1D(shape));
-
-    #pragma omp parallel for
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
+    for (int offset = 0; offset < nr; offset += 256)
     {
-        D_VEC_1D ka = linear_resample(az_fm_rate[rng_line], shape);
-
-        // Mosaic Signal
-        ufr_intermediate[rng_line] = get_tiled_signal(azimuth_compressed[rng_line], num_tiles);
-
-        //Apply De-ramping
-        double f_dc = dc_estimates[rng_line];
-
-        for (int az_line = 0; az_line < shape; az_line++)
-        {
-            double kt = -ka[az_line] * dc_rate / (dc_rate - ka[az_line]);
-            double dc_time = -f_dc / ka[az_line];
-            double az_time = dc_time + az_times[az_line];
-
-            std::complex<double> deramp_phase_1 = -1.0 * I * PI * kt * std::pow(az_time, 2.0);
-            std::complex<double> deramp_phase_2 = 2.0 * I * PI * (kt + ka[az_line]) * dc_time * az_time;
-            std::complex<double> deramp = std::exp(deramp_phase_1 + deramp_phase_2);
-            std::complex<double> sample = ufr_intermediate[rng_line][az_line];
-
-            ufr_intermediate[rng_line][az_line] = deramp * sample;
-        }
-    }
-
-    // Low-pass Filter
-    compute_axis_dft_in_place(ufr_intermediate, 0, 1, false);
-
-    #pragma omp parallel for
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
-    {
-        for (int az_line = 0; az_line < shape; az_line++)
-        {
-            if (az_line < end-start)
+        const int stop = std::min(nr, offset + 256);
+        CF_VEC_2D rows(stop - offset, CF_VEC_1D(m));
+        #pragma omp parallel for
+        for (int r = offset; r < stop; ++r)
+            for (int j = 0; j < m; ++j)
             {
-                ufr_intermediate[rng_line][az_line] = ufr_intermediate[rng_line][start + az_line];
+                const int k = first + j;
+                rows[r - offset][j] = data[wrap_bin(k, n)][r] * std::polar(1.0, phase(r, k * dt));
             }
-            else
+        lowpass(rows, widths, 1.0 / (m * dt), offset); // Hz per bin
+        #pragma omp parallel for
+        for (int i = 0; i < out; ++i)
+        {
+            const double t = start + duration * i / out;
+            const double x = t / dt - first;
+            const int j = std::lround(x);
+            const double u = x - j;
+            for (int r = offset; r < stop; ++r)
             {
-                ufr_intermediate[rng_line][az_line] = 0.0;
+                const auto& y = rows[r - offset];
+                const auto sample = y[j] + 0.5 * u * ((y[j+1] - y[j-1])
+                                    + u * (y[j+1] - 2.0 * y[j] + y[j-1]));
+                result[i][r] = sample * std::polar(1.0, -phase(r, t));
             }
         }
     }
-
-    compute_axis_dft_in_place(ufr_intermediate, 0, 1, true);
-
-    // Resample
-    CF_VEC_2D ufr_output(num_rng, CF_VEC_1D(downsample_shape));
-
-    std::transform(
-        ufr_intermediate.begin(), ufr_intermediate.end(),
-            ufr_output.begin(),
-                [downsample_shape] (CF_VEC_1D& ufr_row) {
-                    return quadratic_resample(ufr_row, downsample_shape);
-                }
-    );
-
-    ufr_intermediate.clear();
-    ufr_intermediate.shrink_to_fit();
-
-    az_times = linspace(n_ref-focused_time / 2, n_ref+focused_time / 2, downsample_shape);
-
-    // Apply Re-ramping
-    #pragma omp parallel for
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
-    {
-        D_VEC_1D ka = linear_resample(az_fm_rate[rng_line], downsample_shape);
-
-        double f_dc = dc_estimates[rng_line];
-
-        for (int az_line = 0; az_line < downsample_shape; az_line++)
-        {
-            double kt = -ka[az_line] * dc_rate / (dc_rate - ka[az_line]);
-            double dc_time = -f_dc / ka[az_line];
-            double az_time = dc_time + az_times[az_line];
-
-            std::complex<double> reramp_phase_1 = 1.0 * I * PI * kt * std::pow(az_time, 2.0);
-            std::complex<double> reramp_phase_2 = 2.0 * I * PI * (kt + ka[az_line]) * dc_time * az_time;
-            std::complex<double> reramp = std::exp(reramp_phase_1 - reramp_phase_2);
-            std::complex<double> sample = ufr_output[rng_line][az_line];
-
-            ufr_output[rng_line][az_line] = reramp * sample;
-        }
-    }
-
-    ufr_output = transpose(ufr_output);
-
-    // Crop to Valid Portion
-    mid = downsample_shape / 2;
-    start = mid - (output_shape / 2);
-    end = mid + (output_shape / 2);
-
-    return CF_VEC_2D(ufr_output.begin() + start, ufr_output.begin() + end);
+    return result;
 }
 
 
@@ -441,6 +299,7 @@ D_VEC_1D apply_secondary_range_compression(
         );
 
         rcmc_factors[j] = rcmc_factor;
+        if (az_freq + dc == 0.0) continue;
 
         double src_fm_rate  = 2.0 * std::pow(v_rel, 2.0) * std::pow(CENTER_FREQ, 3.0) * std::pow(rcmc_factor, 2.0);
                src_fm_rate /= (SPEED_OF_LIGHT * slant_range * std::pow(az_freq + dc, 2.0));
