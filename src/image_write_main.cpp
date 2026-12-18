@@ -183,6 +183,20 @@ void azimuth_compressed_swath_eccm_command(char *argv[], std::unordered_map<std:
 }
 
 
+std::string add_dims_to_path(const std::string& path, int rows, int cols)
+{
+    const std::filesystem::path p(path);
+
+    return (p.parent_path() / std::format(
+        "{}_{}_{}{}",
+        p.stem().string(),
+        rows,
+        cols,
+        p.extension().string()
+    )).string();
+}
+
+
 void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bool>& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "processing_level", "in_path", "out_path"};
@@ -196,12 +210,6 @@ void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
     std::string out_path = std::string(argv[6]);
 
     std::transform(proc.begin(), proc.end(), proc.begin(), ::tolower);
-
-    std::ofstream file(out_path, std::ios::binary);
-    if (!file) {
-        std::cerr << "Error: Unable to open file " << out_path << " for writing." << std::endl;
-        return;
-    }
 
     S1_Decoder s1(in_path);
     CF_VEC_2D data;
@@ -235,6 +243,14 @@ void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
     std::cout << "Num Rows: " << rows << std::endl;
     std::cout << "Num Cols: " << cols << std::endl;
 
+    out_path = add_dims_to_path(out_path, rows, cols);
+
+    std::ofstream file(out_path, std::ios::binary);
+    if (!file) {
+        std::cerr << "Error: Unable to open file " << out_path << " for writing." << std::endl;
+        return;
+    }
+
     for (int i = 0; i < rows; i++) {
         for (int j = 0; j < cols; j++) {
             std::complex<double> value = data[i][j];
@@ -267,12 +283,6 @@ void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 
     std::transform(proc.begin(), proc.end(), proc.begin(), ::tolower);
 
-    std::ofstream file(out_path, std::ios::binary);
-    if (!file) {
-        std::cerr << "Error: Unable to open file " << out_path << " for writing." << std::endl;
-        return;
-    }
-
     S1_Decoder s1(in_path);
     CF_VEC_2D data;
 
@@ -304,6 +314,14 @@ void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 
     std::cout << "Num Rows: " << rows << std::endl;
     std::cout << "Num Cols: " << cols << std::endl;
+
+    out_path = add_dims_to_path(out_path, rows, cols);
+
+    std::ofstream file(out_path, std::ios::binary);
+    if (!file) {
+        std::cerr << "Error: Unable to open file " << out_path << " for writing." << std::endl;
+        return;
+    }
 
     for (int i = 0; i < rows; i++) {
         for (int j = 0; j < cols; j++) {
