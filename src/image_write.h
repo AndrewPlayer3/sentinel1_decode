@@ -1,5 +1,7 @@
 #pragma once
 
+#include <filesystem>
+#include <format>
 #include "tiff.h"
 #include "tiffio.h"
 #include "signal_processing.h"
