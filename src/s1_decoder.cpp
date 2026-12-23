@@ -295,12 +295,13 @@ CF_VEC_2D S1_Decoder::get_range_compressed_swath(
 
 CF_VEC_2D S1_Decoder::get_azimuth_compressed_burst(
     const std::string& swath,
-    const int& burst
+    const int& burst,
+    const std::string& cf32_file
 ) {
     _validate_request(swath, burst);    
 
     PACKET_VEC_1D packets = _echo_packets[swath][burst];
-    return _azimuth_compress(packets, true);
+    return _azimuth_compress(packets, true, cf32_file);
 }
 
 
@@ -366,9 +367,11 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
 
     CF_VEC_2D azimuth_compressed;
 
-    for (unsigned int i = 0; i < azimuth_blocks.size(); i++)
+    std::size_t num_blocks = azimuth_blocks.size();
+
+    for (unsigned int i = 0; i < num_blocks; i++)
     {
-        CF_VEC_2D azimuth_compressed_az_block = _azimuth_compress(azimuth_blocks[i]);
+        CF_VEC_2D azimuth_compressed_az_block = _azimuth_compress(azimuth_blocks[0]);
 
         int rows = azimuth_compressed_az_block.size();
         int size = azimuth_compressed_az_block[0].size();
@@ -390,6 +393,10 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
         {
             azimuth_compressed.push_back(zero_padding);
         }
+
+        azimuth_blocks.erase(azimuth_blocks.begin());
+        std::cout << azimuth_blocks.size() << std::endl;
+        azimuth_blocks.shrink_to_fit();
     }
 
     return azimuth_compressed;
@@ -445,10 +452,51 @@ void crop_radar_data(CF_VEC_2D& radar_data, int chirp_len)
 }
 
 
+CF_VEC_2D read_cf32(const std::string& file_path)
+{
+    std::regex pattern(R"(.*_(\d+)_(\d+)\.cf32$)");
+    std::smatch match;
+
+    if (!std::regex_match(file_path, match, pattern)) {
+        throw std::runtime_error("Invalid filename format: " + file_path);
+    }
+
+    int rows = std::stoi(match[1]);
+    int cols = std::stoi(match[2]);
+
+    std::ifstream file(file_path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Unable to open file: " + file_path);
+    }
+
+    CF_VEC_2D data(
+        rows, std::vector<std::complex<double>>(cols)
+    );
+
+    for (int i = 0; i < rows; i++) {
+        for (int j = 0; j < cols; j++) {
+            float real, imag;
+
+            file.read(reinterpret_cast<char*>(&real), sizeof(float));
+            file.read(reinterpret_cast<char*>(&imag), sizeof(float));
+
+            if (!file) {
+                throw std::runtime_error("Error: Unexpected end of file.");
+            }
+
+            data[i][j] = std::complex<double>(real, imag);
+        }
+    }
+
+    return data;
+}
+
+
 CF_VEC_2D S1_Decoder::_range_compress(
     PACKET_VEC_1D& packets,
     const bool& do_ifft,
-    const bool& do_azimuth_fft
+    const bool& do_azimuth_fft,
+    const std::string& cf32_file
 ) {
     L0Packet first_packet = packets[0];
 
@@ -459,12 +507,19 @@ CF_VEC_2D S1_Decoder::_range_compress(
 
     std::cout << "Reading Complex Data" << std::endl;
 
-    #pragma omp parallel for
-    for (int i = 0; i < num_packets; i++)
+    if (cf32_file != "")
     {
-        L0Packet packet = packets[i];
-        CF_VEC_1D signal = packet.get_signal();
-        range_compressed[i] = signal;
+        range_compressed = read_cf32(cf32_file);
+    }
+    else
+    {
+        #pragma omp parallel for
+        for (int i = 0; i < num_packets; i++)
+        {
+            L0Packet packet = packets[i];
+            CF_VEC_1D signal = packet.get_signal();
+            range_compressed[i] = signal;
+        }
     }
 
     if (_use_eccm)
@@ -474,7 +529,6 @@ CF_VEC_2D S1_Decoder::_range_compress(
     }
 
     int chirp_len = packets[0].get_replica_chirp_length();
-
     pad_radar_data(range_compressed, chirp_len);
     compute_axis_dft_in_place(range_compressed, 0, 1, false);
 
@@ -508,7 +562,7 @@ CF_VEC_2D S1_Decoder::_range_compress(
 }
 
 
-CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops_mode)
+CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops_mode, const std::string& cf32_file)
 {
     L0Packet first_packet = packets[0];
 
@@ -517,8 +571,8 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
 
     CF_VEC_2D radar_data;
 
-    if (tops_mode) radar_data = _range_compress(packets, true, false);
-    else radar_data = _range_compress(packets, true, true);
+    if (tops_mode) radar_data = _range_compress(packets, true, false, cf32_file);
+    else radar_data = _range_compress(packets, false, true, cf32_file);
 
     D_VEC_1D slant_ranges = packets[0].get_slant_ranges();
 
@@ -594,8 +648,21 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
         velocities_norm[i] = sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
     }
 
-    std::vector<fftw_plan> forward_plans = get_fftw_plans(radar_data);
-    std::vector<fftw_plan> inverse_plans = get_fftw_plans(radar_data, FFTW_BACKWARD);
+    fftw_plan forward_plan = fftw_plan_dft_1d(
+        radar_data[0].size(),
+        reinterpret_cast<fftw_complex*>(radar_data[0].data()),
+        reinterpret_cast<fftw_complex*>(radar_data[0].data()),
+        FFTW_FORWARD,
+        FFTW_ESTIMATE
+    );
+
+    fftw_plan inverse_plan = fftw_plan_dft_1d(
+        radar_data[0].size(),
+        reinterpret_cast<fftw_complex*>(radar_data[0].data()),
+        reinterpret_cast<fftw_complex*>(radar_data[0].data()),
+        FFTW_BACKWARD,
+        FFTW_ESTIMATE
+    ); 
 
     if (!tops_mode)
         az_freqs = linspace(-prf/2, prf/2, num_packets);
@@ -616,7 +683,11 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
     {
         if (tops_mode)
         {
-            fftw_execute(forward_plans[i]);
+            fftw_execute_dft(
+                forward_plan,
+                reinterpret_cast<fftw_complex*>(radar_data[i].data()),
+                reinterpret_cast<fftw_complex*>(radar_data[i].data())
+            );
         }
 
         CF_VEC_1D& range_line = radar_data[i];
@@ -636,22 +707,28 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
             az_freqs[i]
         );
 
-        fftw_execute(inverse_plans[i]);
+        fftw_execute_dft(
+            inverse_plan,
+            reinterpret_cast<fftw_complex*>(radar_data[i].data()),
+            reinterpret_cast<fftw_complex*>(radar_data[i].data())
+        );
+
+        if (not tops_mode)
+        {
+            fftshift_in_place(radar_data[i]);
+        }
 
         for (int j = 0; j < num_samples; j++)
         {
             radar_data[i][j] /= std::sqrt( std::pow( ref_range / slant_ranges[j], 3.0 ) );
         }
 
-        if (tops_mode)
-        {
-            apply_range_cell_migration_correction(
-                range_line,
-                slant_ranges,
-                range_freqs,
-                rcmc_factors
-            );
-        }
+        apply_range_cell_migration_correction(
+            range_line,
+            slant_ranges,
+            range_freqs,
+            rcmc_factors
+        );
 
         for (int j = 0; j < num_samples; j++)
         {
@@ -667,8 +744,8 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
         }
     }
 
-    destroy_fftw_plans(forward_plans);
-    destroy_fftw_plans(inverse_plans);
+    fftw_destroy_plan(forward_plan);
+    fftw_destroy_plan(inverse_plan);
 
     compute_axis_dft_in_place(radar_data, 0, 0, true);
 

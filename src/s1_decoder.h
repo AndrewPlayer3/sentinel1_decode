@@ -1,7 +1,7 @@
 #pragma once
 
 #include <set>
-
+#include <regex>
 #include "packet.h"
 #include "image_formation.h"
 #include "misc_types.h"
@@ -34,8 +34,8 @@ private:
 
     CF_VEC_2D _get_cal_swath(const std::string& swath);
 
-    CF_VEC_2D _range_compress(PACKET_VEC_1D& packets, const bool& do_ifft=true, const bool& do_azimuth_fft=false);
-    CF_VEC_2D _azimuth_compress(PACKET_VEC_1D& packets, const bool& tops_mode=false);
+    CF_VEC_2D _range_compress(PACKET_VEC_1D& packets, const bool& do_ifft=true, const bool& do_azimuth_fft=false, const std::string& cf32_file="");
+    CF_VEC_2D _azimuth_compress(PACKET_VEC_1D& packets, const bool& tops_mode=false, const std::string& cf32_file="");
 
     CF_VEC_2D _get_range_compressed_swath_sm(const std::string& swath, const bool& range_doppler=false);
     CF_VEC_2D _get_range_compressed_swath_iw(const std::string& swath, const bool& range_doppler=false);
@@ -72,6 +72,6 @@ public:
     [[nodiscard]] CF_VEC_2D get_range_compressed_burst(const std::string& swath, const int& burst, const bool& range_doppler=false);
     [[nodiscard]] CF_VEC_2D get_range_compressed_swath(const std::string& swath, const bool& range_doppler=false);
 
-    [[nodiscard]] CF_VEC_2D get_azimuth_compressed_burst(const std::string& swath, const int& burst);
+    [[nodiscard]] CF_VEC_2D get_azimuth_compressed_burst(const std::string& swath, const int& burst, const std::string& cf32_file="");
     [[nodiscard]] CF_VEC_2D get_azimuth_compressed_swath(const std::string& swath);
 };
