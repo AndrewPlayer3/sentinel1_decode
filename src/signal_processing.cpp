@@ -639,32 +639,25 @@ void _compute_axis_dft(
     int signal_rows   = signals.size();
     int fft_direction = inverse ? FFTW_BACKWARD : FFTW_FORWARD;
 
-    std::vector<fftw_plan> plans(signal_rows);
-
-    std::transform(
-        signals.begin(), signals.end(),
-            plans.begin(),
-                [fft_size, fft_direction] (CF_VEC_1D& row) {
-                    return fftw_plan_dft_1d(
-                        fft_size,
-                        reinterpret_cast<fftw_complex*>(row.data()),
-                        reinterpret_cast<fftw_complex*>(row.data()),
-                        fft_direction,
-                        FFTW_ESTIMATE
-                    );
-                }
+    fftw_plan plan = fftw_plan_dft_1d(
+        fft_size,
+        reinterpret_cast<fftw_complex*>(signals[0].data()),
+        reinterpret_cast<fftw_complex*>(signals[0].data()),
+        fft_direction,
+        FFTW_ESTIMATE
     );
 
     #pragma omp parallel for
     for (int i = 0; i < signal_rows; i++)
     {
-        fftw_execute(plans[i]);
+        fftw_execute_dft(
+            plan,
+            reinterpret_cast<fftw_complex*>(signals[i].data()),
+            reinterpret_cast<fftw_complex*>(signals[i].data())
+        );
     }
 
-    std::for_each(
-        plans.begin(), plans.end(),
-            [] (fftw_plan& plan) { fftw_destroy_plan(plan); }
-    );
+    fftw_destroy_plan(plan);
 
     double norm_factor = inverse ? 1.0 / (fft_size) : 1.0;
 
