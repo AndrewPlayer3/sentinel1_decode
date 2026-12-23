@@ -342,6 +342,26 @@ void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 }
 
 
+void from_cf32_command(char *argv[], std::unordered_map<std::string, bool>& options)
+{
+    STRING_VEC_1D args  = {"swath", "burst_num", "in_path", "cf32_path", "out_path"};
+    STRING_VEC_1D types = {"string", "int", "path", "path", "string"};
+    validate_args("from_cf32", args, types, argv);
+
+    std::string swath     = std::string(argv[2]);
+    int burst_num         = std::stoi(argv[3]);
+    std::string in_path   = std::string(argv[4]);
+    std::string cf32_path = std::string(argv[5]);
+    std::string out_path  = std::string(argv[6]);
+    std::string scaling  = parse_scaling_mode(options);
+
+    S1_Decoder s1(in_path);
+    CF_VEC_2D data = s1.get_azimuth_compressed_burst(swath, burst_num, cf32_path);
+
+    write_tif(data, out_path, scaling);
+}
+
+
 int main(int argc, char* argv[])
 {
     STRING_VEC_1D help_strings = {
@@ -358,6 +378,7 @@ int main(int argc, char* argv[])
         "azimuth_compressed_swath_eccm [swath] [detection_threshold] [mitigation_threshold] [in_path] [out_path]",
         "save_burst_as_cf32 [swath] [processing_level] [in_path] [out_path]",
         "save_swath_as_cf32 [swath] [processing_level] [in_path] [out_path]",
+        "from_cf32 [swath] [burst_num] [raw_path] [cf32_path] [out_path]",
         "Scaling Options: [--norm_log|--norm|--mag|--real|--imag]"
     };
 
@@ -392,6 +413,7 @@ int main(int argc, char* argv[])
     else if (command == "azimuth_compressed_swath_eccm") azimuth_compressed_swath_eccm_command(&(argv[0]), options);
     else if (command == "save_burst_as_cf32")            save_burst_as_cf32_command(&(argv[0]), options);
     else if (command == "save_swath_as_cf32")            save_swath_as_cf32_command(&(argv[0]), options);
+    else if (command == "from_cf32")                     from_cf32_command(&(argv[0]), options);
     else if (command == "help" || command == "--help" || command == "-h")
     {
         print_help(help_strings);
