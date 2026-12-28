@@ -11,3 +11,5 @@ dependencies:
   - libtiff
   - pkg-config
   - python=3.11
+  - pyside6
+  - pyqtgraph
