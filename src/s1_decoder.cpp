@@ -163,6 +163,7 @@ CF_VEC_2D S1_Decoder::get_swath(const std::string& swath)
 
     std::cout << "Number of Bursts: "  << num_bursts  << "\n"
               << "Number of Samples: " << max_samples << std::endl;
+    std::cout << "Number of Total Packets: " << num_packets_total << std::endl;
 
     CF_VEC_2D signals(num_packets_total, CF_VEC_1D(max_samples));
 
@@ -338,12 +339,6 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_iw(const std::string& swath)
             azimuth_compressed_burst.erase(azimuth_compressed_burst.begin());
             azimuth_compressed.push_back(row);
         }
-
-        CF_VEC_1D zero_padding(azimuth_compressed[0].size());
-        for (int j = 0; j < 20; j++)
-        {
-            azimuth_compressed.push_back(zero_padding);
-        }
     }
 
     return azimuth_compressed;
@@ -362,7 +357,7 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
 
     if (azimuth_blocks.size() == 1)
     {
-        return _azimuth_compress(azimuth_blocks[0]);
+        return _azimuth_compress(azimuth_blocks[1]); //, false, "/media/andrew/large/data/ocean_chirp_28067_25670.cf32");
     }
 
     CF_VEC_2D azimuth_compressed;
@@ -386,12 +381,6 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
                 row.emplace(row.begin(), std::complex<double>(0.0));
             }
             azimuth_compressed.push_back(row);
-        }
-
-        CF_VEC_1D zero_padding(azimuth_compressed[0].size());
-        for (int j = 0; j < 20; j++)
-        {
-            azimuth_compressed.push_back(zero_padding);
         }
 
         azimuth_blocks.erase(azimuth_blocks.begin());
@@ -444,7 +433,7 @@ void pad_radar_data(CF_VEC_2D& radar_data, int chirp_len)
 
 void crop_radar_data(CF_VEC_2D& radar_data, int chirp_len)
 {
-    for (int i = 0; i < radar_data.size(); i++)
+    for (std::size_t i = 0; i < radar_data.size(); i++)
     {
         CF_VEC_1D temp = radar_data[i];
         radar_data[i] = CF_VEC_1D(temp.begin() + chirp_len, temp.end() - chirp_len);
@@ -586,7 +575,7 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
     double pri = packets[0].get_pri() * 1e-6;
     double prf = 1 / pri;
     double burst_length_seconds = double(num_packets) / prf;
-    double doppler_bandwidth = swath_number == 11 ? 675 : 600;
+    double doppler_bandwidth = 330;
     double t0 = first_packet.get_time();
     double time_delta = burst_length_seconds / prf;
     double range_dec_sample_rate = first_packet.get_range_sample_rate() * 1e+6;
@@ -612,7 +601,7 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
             dc_rate,
             burst_length_seconds,
             first_packet,
-            30
+            50
         );
 
         const auto state = _state_vectors.interpolate(t0 + (num_packets / 2) * pri);
@@ -735,13 +724,12 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
             double rcmc_factor = rcmc_factors[j];
             double slant_range = slant_ranges[j];
 
+            double window = tops_mode ? 1.0 : (0.5 * (1.0 - std::cos(2.0 * PI * i / (double(num_packets) - 1))));
             std::complex<double> time_correction = std::exp( 2.0 * I * PI * az_freqs[i] * time_corrections[j] );
+            std::complex<double> az_filter = std::exp(4.0 * I * PI * slant_range * rcmc_factor / WAVELENGTH);
 
-            std::complex<double> az_filter = 
-                std::exp(4.0 * I * PI * slant_range * rcmc_factor / WAVELENGTH) * time_correction;
-
-            range_line[j] *= az_filter;
-        }
+            range_line[j] *= az_filter * time_correction * window;
+        }        
     }
 
     fftw_destroy_plan(forward_plan);
