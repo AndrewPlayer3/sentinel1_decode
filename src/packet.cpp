@@ -366,7 +366,7 @@ CF_VEC_1D L0Packet::get_replica_chirp() const
     for (int i = min_index; i < max_index; i++)
     {
         double t  = time[i - min_index]; 
-        chirp[i] = double(1.0 / num_samples) * exp(I * 2.0 * PI * ((phi_1 * t) + phi_2 * (t * t)));
+        chirp[i] = double(1.0 / num_samples) * exp(I * 2.0 * PI * ((phi_1 * t) + phi_2 * (t * t))) * 0.5 * (1.0 - std::cos(2.0 * PI * (i - min_index) / (double(num_samples) - 1)));
     }
 
     return chirp;
