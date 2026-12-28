@@ -22,3 +22,9 @@ double get_doppler_centroid_rate(
     PACKET_VEC_1D& burst_packets,
     const double& velocity
 );
+
+CF_VEC_2D dce_preconditioning(
+    CF_VEC_2D& range_compressed,
+    const double& doppler_centroid_rate,
+    const double& burst_duration
+);

@@ -100,11 +100,12 @@ CF_VEC_1D get_deramping_signal(
     const double& doppler_centroid_rate,
     const double& burst_duration
 ) {
+    const std::vector<double> times = linspace(0, burst_duration, num_az_samples);
     CF_VEC_1D deramping_signal(num_az_samples);
     for (int i = 0; i < num_az_samples; ++i)
     {
-        const double t = (i - num_az_samples / 2) * burst_duration / num_az_samples;
-        deramping_signal[i] = std::polar(1.0, PI * doppler_centroid_rate * t * t);
+        const double t = times[i] - (burst_duration / 2.0);
+        deramping_signal[i] = std::exp(I * PI * doppler_centroid_rate * t * t);
     }
     return deramping_signal;
 }

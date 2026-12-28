@@ -136,7 +136,7 @@ FrequencyUFRResult azimuth_frequency_ufr(
     double lo = INFINITY, hi = -INFINITY;
     for (int r = 0; r < nr; ++r)
     {
-        const double b = std::min(bd, -ka[r] * prf / (ks - ka[r]));
+        const double b = bd;
         const double td = -b / ka[r];
         widths[r] = td * (ks - ka[r]) / ks;  // seconds
 
@@ -207,7 +207,7 @@ CF_VEC_2D azimuth_time_ufr(
     D_VEC_1D widths(nr), kt(nr), linear(nr);
     for (int r = 0; r < nr; ++r)
     {
-        widths[r] = std::min(bd, -ka[r] * prf / (ks - ka[r]));
+        widths[r] = bd;
         kt[r] = -ka[r] * ks / (ks - ka[r]);
         linear[r] = (kt[r] + ka[r]) * (-dc[r] / ka[r]);
     }
@@ -216,6 +216,11 @@ CF_VEC_2D azimuth_time_ufr(
     const double duration = std::min(available_duration, TARGET_DURATION);
 
     if (!(duration > 0)) throw std::invalid_argument("Invalid focused time extent");
+
+    std::cout << "PRF: " << prf << std::endl;
+    std::cout << "Burst Length: " << tb << std::endl;
+    std::cout << "Duration: " << duration << std::endl;
+    std::cout << "Dobbler Bandwidth: " << bd << std::endl;
 
     const int out = std::max(int(std::round(prf * tb)), int(std::ceil(duration * bd)));
     const double start = center - duration / 2;
