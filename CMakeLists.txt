@@ -1,50 +1,40 @@
-cmake_minimum_required(VERSION 3.10)
-project(s1_decode CXX)
+cmake_minimum_required(VERSION 3.20)
+project(s1_decode LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-# Output directory
-set(BIN_DIR ${CMAKE_BINARY_DIR}/bin)
-file(MAKE_DIRECTORY ${BIN_DIR})
-
-# Compiler flags
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang|GNU")
-    add_compile_options(-O3 -Wall)
+# Preserve optimized builds by default while respecting explicit configurations.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-# Add Homebrew and common prefixes
-if(APPLE)
-    list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew" "/usr/local")
-    set(CMAKE_INSTALL_RPATH "/opt/homebrew/lib")
+# A generator expression keeps multi-config generators from appending Debug/Release.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "$<1:${PROJECT_SOURCE_DIR}/bin>")
+
+if(APPLE AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND NOT OpenMP_ROOT)
+    # Homebrew installs libomp outside its default search prefix.
+    find_program(BREW_EXECUTABLE brew)
+    if(BREW_EXECUTABLE)
+        execute_process(COMMAND "${BREW_EXECUTABLE}" --prefix libomp
+            OUTPUT_VARIABLE OpenMP_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
 endif()
 
-# OpenMP (portable detection)
-find_package(OpenMP)
-if(OpenMP_CXX_FOUND)
-    message(STATUS "Found OpenMP")
+find_package(OpenMP REQUIRED COMPONENTS CXX)
+find_package(TIFF REQUIRED)
+
+# Some FFTW installations ship incomplete CMake package files.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(PC_FFTW3 QUIET fftw3)
 endif()
+find_path(FFTW3_INCLUDE_DIR NAMES fftw3.h HINTS ${PC_FFTW3_INCLUDE_DIRS} REQUIRED)
+find_library(FFTW3_LIBRARY NAMES fftw3 fftw3-3 libfftw3-3
+    HINTS ${PC_FFTW3_LIBRARY_DIRS} REQUIRED)
+add_library(FFTW3::fftw3 UNKNOWN IMPORTED)
+set_target_properties(FFTW3::fftw3 PROPERTIES
+    IMPORTED_LOCATION "${FFTW3_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${FFTW3_INCLUDE_DIR}")
 
-# Dependencies via find_package
-find_package(TIFF QUIET)
-
-# Fallback: pkg-config
-find_package(PkgConfig REQUIRED)
-
-pkg_check_modules(FFTW3 REQUIRED IMPORTED_TARGET fftw3)
-
-if(NOT TIFF_FOUND)
-    pkg_check_modules(TIFF IMPORTED_TARGET libtiff-4)
-endif()
-
-# Debug info
-message(STATUS "FFTW3 include: ${FFTW3_INCLUDE_DIRS}")
-message(STATUS "FFTW3 libs: ${FFTW3_LIBRARIES}")
-message(STATUS "TIFF include: ${TIFF_INCLUDE_DIRS}")
-message(STATUS "TIFF libs: ${TIFF_LIBRARIES}")
-
-# Shared sources
-set(SRC_COMMON
+add_library(s1_common STATIC
     src/cli.cpp
     src/packet.cpp
     src/decoding_utils.cpp
@@ -56,39 +46,24 @@ set(SRC_COMMON
     src/doppler.cpp
 )
 
-if(WIN32)
-    add_library(m INTERFACE)
+target_compile_features(s1_common PUBLIC cxx_std_23)
+target_link_libraries(s1_common PUBLIC FFTW3::fftw3 OpenMP::OpenMP_CXX)
+if(UNIX)
+    target_link_libraries(s1_common PUBLIC m)
 endif()
 
-# Function to define executables cleanly
-function(add_s1_executable name main_file extra_srcs)
-    add_executable(${name})
-    target_sources(${name} PRIVATE ${main_file} ${SRC_COMMON} ${extra_srcs})
-    set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${BIN_DIR})
+add_executable(s1_print src/print_main.cpp)
+target_link_libraries(s1_print PRIVATE s1_common)
 
-    # Link FFTW
-    target_link_libraries(${name} PRIVATE PkgConfig::FFTW3)
+add_executable(s1_write src/image_write_main.cpp src/image_write.cpp)
+target_link_libraries(s1_write PRIVATE s1_common TIFF::TIFF)
 
-    # Link TIFF
-    if(TIFF_FOUND)
-        target_include_directories(${name} PRIVATE ${TIFF_INCLUDE_DIRS})
-        target_link_libraries(${name} PRIVATE ${TIFF_LIBRARIES})
-    elseif(TARGET PkgConfig::TIFF)
-        target_link_libraries(${name} PRIVATE PkgConfig::TIFF)
+foreach(target IN ITEMS s1_common s1_print s1_write)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4)
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(${target} PRIVATE -Wall)
     endif()
+endforeach()
 
-    # Link OpenMP
-    if(OpenMP_CXX_FOUND)
-        target_link_libraries(${name} PRIVATE OpenMP::OpenMP_CXX)
-    endif()
-
-    # Link math
-    target_link_libraries(${name} PRIVATE m)
-endfunction()
-
-# Executables
-add_s1_executable(s1_print src/print_main.cpp       "")
-add_s1_executable(s1_write src/image_write_main.cpp src/image_write.cpp)
-
-# Optional: install support
 install(TARGETS s1_print s1_write RUNTIME DESTINATION bin)

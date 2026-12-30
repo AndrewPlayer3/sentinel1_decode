@@ -9,8 +9,9 @@ For additional information on Level-0 product decoding, see the [SAR Space Packe
   * [Packet Information and Performance Testing](#packet-information)
 * [Results with Point Targets](#results-with-point-targets)
 * [Compiling](#compiling)
-   * [Build Script](#build-script)
-   * [Dependencies](#dependencies)
+   * [Requirements](#requirements)
+   * [Build and verify](#build-and-verify)
+   * [Troubleshooting](#troubleshooting)
 
 ## Introduction
 **sentinel1_decode** is a C++ program/library for quickly decoding Level-0 Raw data from the Sentinel-1 satellite, and forming Level-1 SLC images. Currently, image formation for stripmap, IW swaths, and IW bursts mostly works for visual analysis, but won't have accurate phase and may contain some ambiguities. I am creating this as an education experience for myself, and because there isn't a good fast, simple, and robust program for decoding this data in a way that allows you to get the intermediate products and signals.
@@ -201,21 +202,44 @@ $ bin/s1_print print_complex_samples 0 data/sample/sample.dat
 
 ## Compiling
 
-My goal is to not involve too many external dependancies; however, some are necessary. *[OpenMP](https://curc.readthedocs.io/en/latest/programming/OpenMP-C.html)* and *[FFTW3](https://www.fftw.org/)* are required. The image writing is done via *[libtiff](http://www.libtiff.org/)*.
+Run the commands below from the project root, where `CMakeLists.txt` lives. Windows support is still experimental.
 
-Everything necessary for compilation to work on MacOS, Linux, and Windows should be available through the use of the conda environment. Windows support is still WIP, however. Install it via:
-```
+### Requirements
+
+- CMake 3.20 or newer and a build tool such as Make, Ninja, or MSBuild
+- A C++23 compiler and standard library
+- [OpenMP](https://www.openmp.org/) support for C++, including the headers and runtime
+- [FFTW3](https://www.fftw.org/) (double precision) and [libtiff](https://libtiff.gitlab.io/libtiff/), including development headers
+
+CMake can use `pkg-config` to locate FFTW3 if available. Python and the GUI packages are only needed for `viewer.py`.
+
+If you use Conda, the included [environment.yml](environment.yml) lists the build tools, libraries, and viewer dependencies. Create the environment once and activate it before configuring the build.
+
+```bash
 conda env create -f environment.yml
 conda activate sentinel1_decode
 ```
 
-Once the [dependencies](#dependencies) are installed, simply run:
+### Build and verify
+
 ```bash
-cd build
-cmake ..
-cmake --build build
-# If on Windows:
-# cmake --build build --config Release
+cmake -S . -B build
+cmake --build build --config Release --parallel
 ```
 
-Note the the binarys will be located in `./build/bin/` (or `./build/bin/Release` on Windows).
+CMake creates `build/` for intermediate files and places both executables directly in the project's **`bin/`** directory. No install step is needed. Check that both programs start and print their available commands.
+
+```bash
+./bin/s1_print --help
+./bin/s1_write --help
+```
+
+On Windows, use `.\bin\s1_print.exe` and `.\bin\s1_write.exe` in PowerShell.
+
+For a debug build, add `-DCMAKE_BUILD_TYPE=Debug` to the configure command and replace `--config Release` with `--config Debug` in the build command. All configurations share the same executable paths, so a debug build can overwrite the release binaries.
+
+### Troubleshooting
+
+- **Missing dependencies** — Check that the development headers and libraries are installed. For a custom installation, add `-DCMAKE_PREFIX_PATH="/path/to/prefix"` to the configure command. Use the directory containing `include/` and `lib/`.
+- **OpenMP missing with Apple Clang** — If you use Homebrew, run `brew install libomp` and configure again. CMake checks Homebrew for the installation path.
+- **Changed compiler or Conda environment** — CMake caches toolchain settings. Use a fresh build directory by replacing `build` with `build-new` after both `-B` and `--build`.
