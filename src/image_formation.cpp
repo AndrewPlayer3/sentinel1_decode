@@ -194,7 +194,7 @@ FrequencyUFRResult azimuth_frequency_ufr(
 
 CF_VEC_2D azimuth_time_ufr(
     const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
-    double dc_rate, double prf, double bd, double df)
+    double dc_rate, double prf, double bd, double df, FocusedTimeGrid* grid)
 {
     const double ks = -dc_rate;
     check_grid(data, dc, ka, ks, prf, bd);
@@ -219,11 +219,18 @@ CF_VEC_2D azimuth_time_ufr(
 
     std::cout << "PRF: " << prf << std::endl;
     std::cout << "Burst Length: " << tb << std::endl;
+    std::cout << "Available Duration: " << available_duration << std::endl;
+    std::cout << "Target Duration: " << TARGET_DURATION << std::endl;
     std::cout << "Duration: " << duration << std::endl;
     std::cout << "Dobbler Bandwidth: " << bd << std::endl;
 
-    const int out = std::max(int(std::round(prf * tb)), int(std::ceil(duration * bd)));
+    const int out = std::max(int(std::round(prf * tb)), int(std::ceil(duration * bd)));    
+
+    const double output_prf = double(out) / duration;
+    std::cout << "Output PRF: " << output_prf << std::endl;
+
     const double start = center - duration / 2;
+    if (grid) *grid = {output_prf, start};
     const int first = int(std::floor(start / dt)) - 1;
     const int m = int(std::ceil(duration / dt)) + 4;
     auto phase = [&](int r, double t) {

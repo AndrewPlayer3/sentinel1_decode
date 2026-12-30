@@ -12,7 +12,7 @@
 #include "state_vectors.h"
 
 const double BURST_CYCLE_TIME = 2.758273;
-const double DESIRED_OVERLAP = 0.0; // seconds
+const double DESIRED_OVERLAP = 0.01; // seconds
 const double TARGET_DURATION = BURST_CYCLE_TIME + DESIRED_OVERLAP;
 
 CF_VEC_1D pulse_compression(
@@ -39,9 +39,15 @@ FrequencyUFRResult azimuth_frequency_ufr(
     CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
     double dc_rate, double prf, double bd);
 
+struct FocusedTimeGrid
+{
+    double sampling_rate_hz;
+    double start_from_center_s;
+};
+
 CF_VEC_2D azimuth_time_ufr(
     const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
-    double dc_rate, double prf, double bd, double df);
+    double dc_rate, double prf, double bd, double df, FocusedTimeGrid* grid = nullptr);
 
 D_VEC_1D get_effective_velocities(
     const D_VEC_1D& position,

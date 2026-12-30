@@ -143,7 +143,8 @@ D_VEC_1D get_doppler_centroid(
     const double& doppler_centroid_rate,
     const double& burst_duration,
     L0Packet& first_packet,
-    const int& num_rng_blocks
+    const int& num_rng_blocks,
+    DopplerPolynomial* polynomial
 ) {
     int num_rng = range_compressed[0].size();
     int rng_block_size = num_rng / num_rng_blocks;
@@ -188,6 +189,8 @@ D_VEC_1D get_doppler_centroid(
 
     rng_times = first_packet.get_slant_range_times(num_rng);
     double t0 = rng_times.front();
+    if (polynomial)
+        *polynomial = {{poly[0], poly[1], poly[2]}, t0, rng_times.back()};
 
     std::for_each(
         rng_times.begin(), rng_times.end(),
@@ -209,7 +212,7 @@ D_VEC_1D get_doppler_centroid(
     std::cout << "Unwrapped F_DC: " 
               << unwrapped_estimates.front() 
               << ", " 
-              << unwrapped_estimates.back() 
+              << unwrapped_estimates.back()
               << std::endl;
 
     return unwrapped_estimates;

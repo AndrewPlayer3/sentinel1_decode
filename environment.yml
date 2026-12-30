@@ -9,6 +9,7 @@ dependencies:
   - cxx-compiler
   - fftw
   - libtiff
+  - nlohmann_json
   - pkg-config
   - python=3.11
   - pyside6

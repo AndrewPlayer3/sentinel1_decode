@@ -38,10 +38,64 @@ azimuth_compressed_burst [swath] [burst_num] [in_path] [out_path]
 azimuth_compressed_swath [swath] [in_path] [out_path]
 azimuth_compressed_burst_eccm [swath] [burst_num] [detection_threshold] [mitigation_threshold] [in_path] [out_path]
 azimuth_compressed_swath_eccm [swath] [detection_threshold] [mitigation_threshold] [in_path] [out_path]
-save_burst_as_cf32 [swath] [processing_level] [in_path] [out_path]
+save_burst_as_cf32 [swath] [burst_num] [processing_level] [in_path] [out_path]
 save_swath_as_cf32 [swath] [processing_level] [in_path] [out_path]
 Scaling Options: [--norm_log|--norm|--mag|--real|--imag]
 ```
+#### CF32 metadata
+
+Both CF32 commands automatically write a JSON file with the same base name as the binary output. For example, if the output has 1,000 rows and 128 columns, the first command below produces `burst_1000_128.cf32` and `burst_1000_128.json`.
+
+```bash
+bin/s1_write save_burst_as_cf32 IW2 0 raw input.dat burst.cf32
+bin/s1_write save_swath_as_cf32 IW2 azimuth_compressed input.dat focused.cf32
+```
+
+The CF32 file contains row-major complex samples (real and imaginary float32 pairs) without a header. The viewer requires the matching JSON file in the same directory, including when opening a newly processed file. Schema version 1 records the source filename, swath, processing level, radar frequency, output dimensions and a `segments` array. Each segment describes one output burst or stripmap block. Use its own sampling rates and offsets when plotting across burst boundaries.
+
+- `source_index` identifies the original zero-based burst or block. `row_offset` and `rows` locate it in the output.
+- `starting_slant_range_m` is the nominal slant range at column zero. Add the column index times `range_spacing_m` to get the range in metres. Only `valid_cols` columns starting at `first_valid_col` contain data.
+- `input_prf_hz` describes acquisition. For time-domain products, use `azimuth_sampling_rate_hz` for the output rows. Focused TOPS segments also give `azimuth_start_offset_s` relative to the first input pulse. The first packet's coarse and fine time fields are raw header values.
+- For `range_doppler`, use `first_doppler_bin_hz` and `doppler_bin_spacing_hz` with the row index relative to the segment start.
+
+Run `python viewer.py` to open a CF32 pair or process a DAT file. The main image shows slant range in kilometres and elapsed azimuth time increasing upward from zero at the first output sample. Gaps between bursts are left blank. Use the segment selector to isolate one burst or stripmap block. Range-Doppler products display one segment at a time with a Doppler frequency axis in Hz.
+
+**All Swaths** is the default for Raw, Range Compress and Azimuth Compress. Select an IW DAT file, then create or choose a folder in the folder picker. The viewer processes IW1, IW2 and IW3 in sequence and saves one CF32/JSON pair per swath, such as `scene_IW2_raw_18547_24168.cf32` and `scene_IW2_raw_18547_24168.json`. Choose **Open Existing** for any matching swath you want to reuse. To process stripmap data, choose the individual stripmap swath instead.
+
+The combined view uses the earliest output sample across all swaths as time zero and labels each swath above its slant range. Column analysis retains the original time reference relative to the earliest input pulse. Use the selector to show one swath or segment, including areas covered by another swath in the combined view.
+
+Each selection opens a separate analysis window with the spectrogram below the amplitude, power, wrapped phase and unwrapped phase plots.
+
+- **Left-click** a row for fast time in µs from its first valid sample and range frequency in MHz.
+- **Shift+click** a column for azimuth time in seconds and Doppler frequency in Hz within the clicked segment. For range-Doppler products the corresponding axes are Doppler frequency in Hz and delay in seconds.
+- On the image, spectrogram, or pop-up plots, **Shift+drag** or enable **Measure** and drag a box. On a row spectrogram, enclose a chirp to read its duration (ΔX in µs) and bandwidth (ΔY in MHz). **Clear** removes the box.
+- In a pop-up, enable **Zoom Box** and drag over a region to fill that plot. All five plots follow the selected horizontal range. Only the selected plot changes its vertical range. **Reset Zoom** restores the full view. Toggle the active tool off to pan again.
+
+#### Doppler centroid
+
+For IW azimuth-compressed data, select **Plot Doppler** to compare the fitted Doppler centroid in Hz against slant range in km. The plot uses the swaths or segments selected in the main window. Click a curve or select a burst from the list to see its coefficients. Select **All bursts** to compare the curves again. If an older JSON file lacks the fit, run **Azimuth Compress** and choose **Overwrite** to generate it.
+
+Each fitted segment stores a `doppler_centroid` object with `coefficients` in ascending order, `reference_time_s` and `end_time_s`. For a two-way slant range delay τ, let t = τ − reference_time_s in seconds. The centroid in Hz is c₀ + c₁t + c₂t². The viewer uses the same inclusive delay interval as the decoder.
+
+In C++, `s1.get_doppler_polynomial(burst)` returns an optional `DopplerPolynomial` for the original zero-based burst index of the last processed product. Skipped bursts and products without a fit return `std::nullopt`.
+
+#### Writing metadata from C++
+
+Call the matching writer before processing another product on the same decoder.
+
+```cpp
+S1_Decoder s1(in_filename);
+auto data = s1.get_azimuth_compressed_swath(swath_name);
+s1.write_azimuth_compression_metadata(metadata_filename);
+```
+
+| Processing level | Decoder method |
+|---|---|
+| `raw` | `write_raw_metadata` |
+| `range_compressed` | `write_range_compression_metadata` |
+| `range_doppler` | `write_range_doppler_metadata` |
+| `azimuth_compressed` | `write_azimuth_compression_metadata` |
+
 #### Image Formation Examples
 The sample image *data/points/point.dat* is the VV data from [S1A_IW_RAW__0SDV_20240813T095440_20240813T095513_055193_06BA22_1119-RAW](https://search.asf.alaska.edu/#/?searchType=List%20Search&searchList=S1D_IW_RAW__0SDV_20261213T014946_20261213T015018_005880_00B577_9EDB-RAW&resultsLoaded=true&granule=S1D_IW_RAW__0SDV_20261213T014946_20261213T015018_005880_00B577_9EDB-RAW).
 
@@ -211,6 +265,7 @@ Run the commands below from the project root, where `CMakeLists.txt` lives. Wind
 - A C++23 compiler and standard library
 - [OpenMP](https://www.openmp.org/) support for C++, including the headers and runtime
 - [FFTW3](https://www.fftw.org/) (double precision) and [libtiff](https://libtiff.gitlab.io/libtiff/), including development headers
+- [JSON for Modern C++](https://github.com/nlohmann/json) with its CMake package (`nlohmann_json`)
 
 CMake can use `pkg-config` to locate FFTW3 if available. Python and the GUI packages are only needed for `viewer.py`.
 
@@ -238,6 +293,8 @@ CMake creates `build/` for intermediate files and places both executables direct
 On Windows, use `.\bin\s1_print.exe` and `.\bin\s1_write.exe` in PowerShell.
 
 For a debug build, add `-DCMAKE_BUILD_TYPE=Debug` to the configure command and replace `--config Release` with `--config Debug` in the build command. All configurations share the same executable paths, so a debug build can overwrite the release binaries.
+
+Run `python -B -m unittest discover -s tests` after building to check CF32 exports and metadata using synthetic packets.
 
 ### Troubleshooting
 

@@ -1,3 +1,5 @@
+#include <filesystem>
+#include <fstream>
 #include "tiff.h"
 #include "tiffio.h"
 #include "signal_processing.h"
@@ -197,6 +199,42 @@ std::string add_dims_to_path(const std::string& path, int rows, int cols)
 }
 
 
+using MetadataWriter = void (S1_Decoder::*)(const std::string&) const;
+
+static void save_cf32(const CF_VEC_2D& data, const std::string& output,
+                      const S1_Decoder& decoder, MetadataWriter write_metadata)
+{
+    if (data.empty()) throw std::runtime_error("No output rows to save");
+    std::size_t cols = 0;
+    for (const auto& row : data) cols = std::max(cols, row.size());
+    if (!cols) throw std::runtime_error("No output samples to save");
+
+    const auto path = add_dims_to_path(output, data.size(), cols);
+    const auto metadata = std::filesystem::path(path).replace_extension(".json").string();
+    if (metadata == path) throw std::invalid_argument("CF32 output cannot use the .json extension");
+
+    std::cout << "Num Rows: " << data.size() << "\nNum Cols: " << cols << std::endl;
+    std::ofstream file(path, std::ios::binary);
+    if (!file) throw std::runtime_error("Unable to open " + path);
+
+    // Keep a rectangular file even when raw blocks have different range widths.
+    std::vector<std::complex<float>> buffer(cols);
+    for (const auto& row : data)
+    {
+        std::copy(row.begin(), row.end(), buffer.begin());
+        std::fill(buffer.begin() + row.size(), buffer.end(), std::complex<float>{});
+        file.write(reinterpret_cast<const char*>(buffer.data()), cols * sizeof(buffer.front()));
+        if (!file) break;
+    }
+    file.close();
+    if (!file) throw std::runtime_error("Failed to write " + path);
+
+    (decoder.*write_metadata)(metadata);
+    std::cout << "Metadata saved to " << metadata << ".\n"
+              << "Data successfully saved to " << path << "." << std::endl;
+}
+
+
 void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bool>& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "processing_level", "in_path", "out_path"};
@@ -213,21 +251,26 @@ void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 
     S1_Decoder s1(in_path);
     CF_VEC_2D data;
+    MetadataWriter write_metadata;
 
     if (proc == "raw")
     {
+        write_metadata = &S1_Decoder::write_raw_metadata;
         data = s1.get_burst(swath, burst_num);
     }
     else if (proc == "range_compressed")
     {
+        write_metadata = &S1_Decoder::write_range_compression_metadata;
         data = s1.get_range_compressed_burst(swath, burst_num);
     }
     else if (proc == "range_doppler")
     {
+        write_metadata = &S1_Decoder::write_range_doppler_metadata;
         data = s1.get_range_compressed_burst(swath, burst_num, true);
     }
     else if (proc == "azimuth_compressed")
     {
+        write_metadata = &S1_Decoder::write_azimuth_compression_metadata;
         data = s1.get_azimuth_compressed_burst(swath, burst_num);
     }
     else
@@ -237,36 +280,7 @@ void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
         );
     }
 
-    int rows = data.size();
-    int cols = data[0].size();
-
-    std::cout << "Num Rows: " << rows << std::endl;
-    std::cout << "Num Cols: " << cols << std::endl;
-
-    out_path = add_dims_to_path(out_path, rows, cols);
-
-    std::ofstream file(out_path, std::ios::binary);
-    if (!file) {
-        std::cerr << "Error: Unable to open file " << out_path << " for writing." << std::endl;
-        return;
-    }
-
-    for (int i = 0; i < rows; i++) {
-        for (int j = 0; j < cols; j++) {
-            std::complex<double> value = data[i][j];
-            std::complex<float> valueFloat(static_cast<float>(value.real()), static_cast<float>(value.imag()));
-            
-            file.write(reinterpret_cast<const char*>(&valueFloat), sizeof(std::complex<float>));
-        }
-    }
-
-    file.close();
-
-    if (!file) {
-        std::cerr << "Error: Failed to write to file " << out_path << "." << std::endl;
-    } else {
-        std::cout << "Data successfully saved to " << out_path << "." << std::endl;
-    }
+    save_cf32(data, out_path, s1, write_metadata);
 }
 
 
@@ -285,21 +299,26 @@ void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 
     S1_Decoder s1(in_path);
     CF_VEC_2D data;
+    MetadataWriter write_metadata;
 
     if (proc == "raw")
     {
+        write_metadata = &S1_Decoder::write_raw_metadata;
         data = s1.get_swath(swath);
     }
     else if (proc == "range_compressed")
     {
+        write_metadata = &S1_Decoder::write_range_compression_metadata;
         data = s1.get_range_compressed_swath(swath);
     }
     else if (proc == "range_doppler")
     {
+        write_metadata = &S1_Decoder::write_range_doppler_metadata;
         data = s1.get_range_compressed_swath(swath, true);
     }
     else if (proc == "azimuth_compressed")
     {
+        write_metadata = &S1_Decoder::write_azimuth_compression_metadata;
         data = s1.get_azimuth_compressed_swath(swath);
     }
     else
@@ -309,36 +328,7 @@ void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
         );
     }
 
-    int rows = data.size();
-    int cols = data[0].size();
-
-    std::cout << "Num Rows: " << rows << std::endl;
-    std::cout << "Num Cols: " << cols << std::endl;
-
-    out_path = add_dims_to_path(out_path, rows, cols);
-
-    std::ofstream file(out_path, std::ios::binary);
-    if (!file) {
-        std::cerr << "Error: Unable to open file " << out_path << " for writing." << std::endl;
-        return;
-    }
-
-    for (int i = 0; i < rows; i++) {
-        for (int j = 0; j < cols; j++) {
-            std::complex<double> value = data[i][j];
-            std::complex<float> valueFloat(static_cast<float>(value.real()), static_cast<float>(value.imag()));
-            
-            file.write(reinterpret_cast<const char*>(&valueFloat), sizeof(std::complex<float>));
-        }
-    }
-
-    file.close();
-
-    if (!file) {
-        std::cerr << "Error: Failed to write to file " << out_path << "." << std::endl;
-    } else {
-        std::cout << "Data successfully saved to " << out_path << "." << std::endl;
-    }
+    save_cf32(data, out_path, s1, write_metadata);
 }
 
 
@@ -363,6 +353,7 @@ void from_cf32_command(char *argv[], std::unordered_map<std::string, bool>& opti
 
 
 int main(int argc, char* argv[])
+try
 {
     STRING_VEC_1D help_strings = {
         "spectrogram [swath] [burst_num] [azimuth_line] [in_path] [out_path]",
@@ -376,7 +367,7 @@ int main(int argc, char* argv[])
         "azimuth_compressed_swath [swath] [in_path] [out_path]",
         "azimuth_compressed_burst_eccm [swath] [burst_num] [detection_threshold] [mitigation_threshold] [in_path] [out_path]",
         "azimuth_compressed_swath_eccm [swath] [detection_threshold] [mitigation_threshold] [in_path] [out_path]",
-        "save_burst_as_cf32 [swath] [processing_level] [in_path] [out_path]",
+        "save_burst_as_cf32 [swath] [burst_num] [processing_level] [in_path] [out_path]",
         "save_swath_as_cf32 [swath] [processing_level] [in_path] [out_path]",
         "from_cf32 [swath] [burst_num] [raw_path] [cf32_path] [out_path]",
         "Scaling Options: [--norm_log|--norm|--mag|--real|--imag]"
@@ -424,4 +415,9 @@ int main(int argc, char* argv[])
     }
 
     return 0;
+}
+catch (const std::exception& error)
+{
+    std::cerr << "Error: " << error.what() << std::endl;
+    return 1;
 }

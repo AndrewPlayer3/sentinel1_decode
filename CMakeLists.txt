@@ -20,6 +20,7 @@ endif()
 
 find_package(OpenMP REQUIRED COMPONENTS CXX)
 find_package(TIFF REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 
 # Some FFTW installations ship incomplete CMake package files.
 find_package(PkgConfig QUIET)
@@ -43,11 +44,12 @@ add_library(s1_common STATIC
     src/state_vectors.cpp
     src/image_formation.cpp
     src/s1_decoder.cpp
+    src/metadata.cpp
     src/doppler.cpp
 )
 
 target_compile_features(s1_common PUBLIC cxx_std_23)
-target_link_libraries(s1_common PUBLIC FFTW3::fftw3 OpenMP::OpenMP_CXX)
+target_link_libraries(s1_common PUBLIC FFTW3::fftw3 OpenMP::OpenMP_CXX PRIVATE nlohmann_json::nlohmann_json)
 if(UNIX)
     target_link_libraries(s1_common PUBLIC m)
 endif()

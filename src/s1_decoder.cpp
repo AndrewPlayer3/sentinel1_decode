@@ -10,6 +10,15 @@ bool is_cal(const std::string& swath) { return CAL_SWATHS.contains(swath); }
 STATE_VECTORS S1_Decoder::get_state_vectors() { return _state_vectors; }
 
 
+std::optional<DopplerPolynomial> S1_Decoder::get_doppler_polynomial(int burst) const
+{
+    if (_level == Level::Azimuth)
+        for (const auto& grid : _grids)
+            if (grid.source_index == burst) return grid.doppler;
+    return std::nullopt;
+}
+
+
 void S1_Decoder::_set_packets()
 {
     _flat_packets = get_packets(_filename, 0);
@@ -44,6 +53,9 @@ void S1_Decoder::apply_eccm(const int& detection_threshold, const int& mitigatio
 
 void S1_Decoder::_validate_request(const std::string& swath, const int& burst)
 {
+    _grids.clear();
+    _level.reset();
+    _swath = swath;
     try
     {
         _swath_counts.at(swath);
@@ -109,6 +121,8 @@ CF_VEC_2D S1_Decoder::get_burst(
         signals[i] = packet.get_signal();
     }
 
+    _record_grid(burst_packets.front(), burst, signals.size());
+    _level = Level::Raw;
     return signals;
 }
 
@@ -130,6 +144,8 @@ CF_VEC_2D S1_Decoder::_get_cal_swath(const std::string& swath)
         signals[i] = signal;
     }
 
+    _record_grid(swath_packets[0].front(), 0, signals.size());
+    _level = Level::Raw;
     return signals;
 }
 
@@ -174,6 +190,7 @@ CF_VEC_2D S1_Decoder::get_swath(const std::string& swath)
         PACKET_VEC_1D& burst = swath_packets[i];
 
         int num_packets = burst.size();
+        _record_grid(burst.front(), i, num_packets);
 
         #pragma omp parallel for
         for (int j = 0; j < num_packets; j++)
@@ -184,6 +201,7 @@ CF_VEC_2D S1_Decoder::get_swath(const std::string& swath)
             signals[index] = signal;
         }
     }
+    _level = Level::Raw;
     return signals;
 }
 
@@ -197,7 +215,17 @@ CF_VEC_2D S1_Decoder::get_range_compressed_burst(
 
     PACKET_VEC_1D burst_packets = _echo_packets[swath][burst];
 
-    return _range_compress(burst_packets, true, range_doppler);
+    auto result = _range_product(burst_packets, burst, range_doppler);
+    _level = range_doppler ? Level::Doppler : Level::Range;
+    return result;
+}
+
+
+CF_VEC_2D S1_Decoder::_range_product(PACKET_VEC_1D& packets, int index, bool doppler)
+{
+    auto result = _range_compress(packets, true, doppler);
+    _record_grid(packets.front(), index, result.size());
+    return result;
 }
 
 
@@ -215,18 +243,19 @@ CF_VEC_2D S1_Decoder::_get_range_compressed_swath_sm(
 
     if (azimuth_blocks.size() == 1)
     {
-        return _range_compress(azimuth_blocks[0], true, range_doppler);
+        return _range_product(azimuth_blocks[0], 0, range_doppler);
     }
 
     CF_VEC_2D range_compressed;
 
     for (unsigned int i = 0; i < azimuth_blocks.size(); i++)
     {        
-        CF_VEC_2D range_compressed_az_block = _range_compress(azimuth_blocks[i], true, range_doppler);
+        CF_VEC_2D range_compressed_az_block = _range_product(azimuth_blocks[i], i, range_doppler);
 
         int rows = range_compressed_az_block.size();
         int size = range_compressed_az_block[0].size();
         int diff = max_size - size;
+        _grids.back().leading_padding = diff;
 
         for (int i = 0; i < rows; i++)
         {
@@ -257,7 +286,7 @@ CF_VEC_2D S1_Decoder::_get_range_compressed_swath_iw(
     for (int i = 0; i < num_bursts; i++)
     {
         std::cout << "Range Compressing Burst #" << i << std::endl;
-        CF_VEC_2D range_compressed_burst = _range_compress(packets[i], true, range_doppler);
+        CF_VEC_2D range_compressed_burst = _range_product(packets[i], i, range_doppler);
         int num_azimuth_lines = range_compressed_burst.size();
         for (int j = 0; j < num_azimuth_lines; j++)
         {
@@ -275,15 +304,16 @@ CF_VEC_2D S1_Decoder::get_range_compressed_swath(
     const std::string& swath,
     const bool& range_doppler
 ) {
-    _validate_request(swath);    
+    _validate_request(swath);
+    CF_VEC_2D result;
 
     if (is_sm(swath))
     {
-        return _get_range_compressed_swath_sm(swath, range_doppler);
+        result = _get_range_compressed_swath_sm(swath, range_doppler);
     }
     else if (is_iw(swath))
     {
-        return _get_range_compressed_swath_iw(swath, range_doppler);
+        result = _get_range_compressed_swath_iw(swath, range_doppler);
     }
     else
     {
@@ -291,6 +321,8 @@ CF_VEC_2D S1_Decoder::get_range_compressed_swath(
             swath + " is not a supported swath type. Only IW and SM imaging modes are supported.";
         throw(std::invalid_argument(msg));
     }
+    _level = range_doppler ? Level::Doppler : Level::Range;
+    return result;
 }
 
 
@@ -302,7 +334,9 @@ CF_VEC_2D S1_Decoder::get_azimuth_compressed_burst(
     _validate_request(swath, burst);    
 
     PACKET_VEC_1D packets = _echo_packets[swath][burst];
-    return _azimuth_compress(packets, true, cf32_file);
+    auto result = _azimuth_compress(packets, burst, true, cf32_file);
+    _level = Level::Azimuth;
+    return result;
 }
 
 
@@ -329,7 +363,7 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_iw(const std::string& swath)
             continue;
         }
 
-        CF_VEC_2D azimuth_compressed_burst = _azimuth_compress(packets[i], true);
+        CF_VEC_2D azimuth_compressed_burst = _azimuth_compress(packets[i], i, true);
 
         int num_lines = azimuth_compressed_burst.size();
 
@@ -357,7 +391,7 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
 
     if (azimuth_blocks.size() == 1)
     {
-        return _azimuth_compress(azimuth_blocks[1]); //, false, "/media/andrew/large/data/ocean_chirp_28067_25670.cf32");
+        return _azimuth_compress(azimuth_blocks[0], 0);
     }
 
     CF_VEC_2D azimuth_compressed;
@@ -366,11 +400,12 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
 
     for (unsigned int i = 0; i < num_blocks; i++)
     {
-        CF_VEC_2D azimuth_compressed_az_block = _azimuth_compress(azimuth_blocks[0]);
+        CF_VEC_2D azimuth_compressed_az_block = _azimuth_compress(azimuth_blocks[0], i);
 
         int rows = azimuth_compressed_az_block.size();
         int size = azimuth_compressed_az_block[0].size();
         int diff = max_size - size;
+        _grids.back().leading_padding = diff;
 
         for (int j = 0; j < rows; j++)
         {
@@ -394,15 +429,16 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
 
 CF_VEC_2D S1_Decoder::get_azimuth_compressed_swath(const std::string& swath)
 {
-    _validate_request(swath);    
+    _validate_request(swath);
+    CF_VEC_2D result;
 
     if (is_sm(swath))
     {
-        return _get_azimuth_compressed_swath_sm(swath);
+        result = _get_azimuth_compressed_swath_sm(swath);
     }
     else if (is_iw(swath))
     {
-        return _get_azimuth_compressed_swath_iw(swath);
+        result = _get_azimuth_compressed_swath_iw(swath);
     }
     else
     {
@@ -410,6 +446,8 @@ CF_VEC_2D S1_Decoder::get_azimuth_compressed_swath(const std::string& swath)
             swath + " is not a supported swath type. Only IW and SM imaging modes are supported.";
         throw(std::invalid_argument(msg));
     }
+    _level = Level::Azimuth;
+    return result;
 }
 
 
@@ -551,7 +589,7 @@ CF_VEC_2D S1_Decoder::_range_compress(
 }
 
 
-CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops_mode, const std::string& cf32_file)
+CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, int index, const bool& tops_mode, const std::string& cf32_file)
 {
     L0Packet first_packet = packets[0];
 
@@ -570,7 +608,6 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
 
     D_VEC_1D v_0 = _state_vectors.velocities[0];
 
-    int swath_number = packets[0].secondary_header("swath_number");
     double v_norm = std::sqrt(std::pow(v_0[0], 2.0) + std::pow(v_0[1], 2.0) + std::pow(v_0[2], 2.0));
     double pri = packets[0].get_pri() * 1e-6;
     double prf = 1 / pri;
@@ -588,6 +625,7 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
 
     D_VEC_1D range_freqs = linspace(-range_dec_sample_rate / 2, range_dec_sample_rate / 2, num_samples);
     D_VEC_1D az_freqs(num_packets);
+    DopplerPolynomial polynomial{};
     D_VEC_1D doppler_centroid(num_samples);
     D_VEC_1D az_fm_rate(num_samples);
     double df = prf / num_packets;
@@ -601,7 +639,8 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
             dc_rate,
             burst_length_seconds,
             first_packet,
-            50
+            50,
+            &polynomial
         );
 
         const auto state = _state_vectors.interpolate(t0 + (num_packets / 2) * pri);
@@ -737,12 +776,19 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, const bool& tops
 
     compute_axis_dft_in_place(radar_data, 0, 0, true);
 
+    FocusedTimeGrid focus{};
     if (tops_mode)
     {
         radar_data = azimuth_time_ufr(
-            radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth, df);
-        num_packets = radar_data.size();
+            radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth, df, &focus);
     }
-
+    _record_grid(first_packet, index, radar_data.size());
+    if (tops_mode)
+    {
+        _grids.back().focus = focus;
+        _grids.back().doppler = polynomial;
+        _grids.back().input_rows = packets.size();
+        _grids.back().doppler_bandwidth_hz = doppler_bandwidth;
+    }
     return radar_data;
 }
