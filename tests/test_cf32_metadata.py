@@ -14,7 +14,7 @@ WRITER = Path(__file__).resolve().parents[1] / "bin" / (
 )
 
 
-def make_packets(path, swath, rows, mixed=False):
+def make_packets(path, swath, rows, mixed=False, alternating_iq=False):
     # A repeating subcommutated state vector, followed by bypass-mode samples.
     words = struct.pack(">dddfff", 7100000, 0, 0, 0, 7500, 0) + bytes(36)
     words += struct.pack(">Q", 100 << 24)
@@ -35,6 +35,17 @@ def make_packets(path, swath, rows, mixed=False):
             quads = 48 if mixed and i < 50 else 64
             struct.pack_into(">BH", header, 58, swath, quads)
             payload = b"\x01" * (quads * 5)
+            if alternating_iq:
+                # One FDBAQ block per pulse. BRC 0, threshold 0, with alternating
+                # constant rows of 0 and 1-1j. Each channel ends on a word boundary.
+                header[31] = 12
+                real, imag = ("010", "110") if i % 2 else ("00", "00")
+                channels = ("000" + real * quads, real * quads,
+                            "00000000" + imag * quads, imag * quads)
+                payload = b""
+                for bits in channels:
+                    bits += "0" * (-len(bits) % 16)
+                    payload += int(bits, 2).to_bytes(len(bits) // 8, "big")
             stream.write(struct.pack(">IH", 0, 61 + len(payload)) + header + payload)
 
 
@@ -64,6 +75,20 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(path.stem, f"{level}_{info['rows']}_{info['cols']}")
         self.assertEqual(path.with_suffix(".cf32").stat().st_size, 8 * info["rows"] * info["cols"])
         return info["segments"]
+
+    def test_burst_dc_removal(self):
+        make_packets(self.source, 11, 100, alternating_iq=True)
+        self.process("IW2", "raw", burst=0)
+        self.process("IW2", "range_compressed", burst=0)
+        raw = (self.root / "raw_100_128.cf32").read_bytes()
+        self.assertEqual(raw, (struct.pack("ff", 0, 0) * 128 + struct.pack("ff", 1, -1) * 128) * 50)
+        data = (self.root / "range_compressed_100_128.cf32").read_bytes()
+        # The burst mean leaves opposite nonzero pulses. Per-row centering
+        # would erase both, and leaving the bias in would keep the first zero.
+        rows = list(struct.iter_unpack("256f", data))
+        self.assertTrue(any(rows[0]))
+        for even, odd in zip(rows[::2], rows[1::2]):
+            self.assertEqual(even, tuple(-value for value in odd))
 
     def test_stripmap_blocks(self):
         make_packets(self.source, 0, 100, mixed=True)
