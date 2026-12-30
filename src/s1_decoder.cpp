@@ -1,4 +1,5 @@
 #include "s1_decoder.h"
+#include <numeric>
 
 
 bool is_sm(const std::string& swath) { return STRIPMAP_SWATHS.contains(swath); }
@@ -537,6 +538,11 @@ CF_VEC_2D S1_Decoder::_range_compress(
     if (cf32_file != "")
     {
         range_compressed = read_cf32(cf32_file);
+        if (range_compressed.size() != packets.size() ||
+            range_compressed.front().size() != static_cast<std::size_t>(num_samples))
+        {
+            throw std::invalid_argument("CF32 dimensions do not match the requested burst");
+        }
     }
     else
     {
@@ -546,6 +552,28 @@ CF_VEC_2D S1_Decoder::_range_compress(
             L0Packet packet = packets[i];
             CF_VEC_1D signal = packet.get_signal();
             range_compressed[i] = signal;
+        }
+    }
+
+    std::complex<double> sum{};
+    std::size_t sample_count = 0;
+    for (const auto& row : range_compressed)
+    {
+        sum += std::accumulate(row.begin(), row.end(), std::complex<double>{});
+        sample_count += row.size();
+    }
+    if (sample_count == 0)
+    {
+        throw std::invalid_argument("Cannot range compress an empty burst");
+    }
+    const auto dc_offset = sum / static_cast<double>(sample_count);
+
+    #pragma omp parallel for
+    for (int i = 0; i < num_packets; ++i)
+    {
+        for (auto& sample : range_compressed[i])
+        {
+            sample -= dc_offset;
         }
     }
 
