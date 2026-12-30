@@ -213,7 +213,7 @@ CF_VEC_2D azimuth_time_ufr(
     }
 
     const double available_duration = tb - (n * df - 2 * widths[ref]) / ka[ref];
-    const double duration = std::min(available_duration, TARGET_DURATION);
+    const double duration = TARGET_DURATION;
 
     if (!(duration > 0)) throw std::invalid_argument("Invalid focused time extent");
 
