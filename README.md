@@ -43,22 +43,23 @@ save_swath_as_cf32 [swath] [processing_level] [in_path] [out_path]
 Scaling Options: [--norm_log|--norm|--mag|--real|--imag]
 ```
 #### Image Formation Examples
-The sample image *data/points/point.dat* is the VV data from [S1A_IW_RAW__0SDV_20240813T095440_20240813T095513_055193_06BA22_1119-RAW](https://search.asf.alaska.edu/#/?searchType=List%20Search&searchList=S1A_IW_RAW__0SDV_20240813T095440_20240813T095513_055193_06BA22_1119-RAW&resultsLoaded=true&granule=S1A_IW_RAW__0SDV_20240813T095440_20240813T095513_055193_06BA22_1119-RAW).
+The sample image *data/points/point.dat* is the VV data from [S1A_IW_RAW__0SDV_20240813T095440_20240813T095513_055193_06BA22_1119-RAW](https://search.asf.alaska.edu/#/?searchType=List%20Search&searchList=S1D_IW_RAW__0SDV_20261213T014946_20261213T015018_005880_00B577_9EDB-RAW&resultsLoaded=true&granule=S1D_IW_RAW__0SDV_20261213T014946_20261213T015018_005880_00B577_9EDB-RAW).
 
 ```bash
-$ bin/s1_write swath IW2 data/points/point.dat IW2.tif --norm
+$ bin/s1_write swath IW2 data/palmdale/palmdale_vv.dat IW2.tif --norm
 ```
-![swath_write_example](imgs/raw_points.png)
+![swath_write_example](imgs/palmdale_raw.png)
 
 ```bash
-$ bin/s1_write range_compressed_swath IW2 data/points/point.dat RC_IW2.tif --norm
+$ bin/s1_write range_compressed_swath IW2 data/palmdale/palmdale_vv.dat RC_IW2.tif --norm
 ```
-![swath_rc_write_example](imgs/rc_points.png)
+![swath_rc_write_example](imgs/palmdale_range_compressed.png)
 
 ```bash
-$ bin/s1_write azimuth_compressed_swath IW2 data/points/point.dat AZ_IW2.tif --norm
+$ bin/s1_write azimuth_compressed_swath IW2 data/palmdale/palmdale_vv.dat AZ_IW2.tif --norm
 ```
-![swath_az_write_example](imgs/points_iw_mode.png)
+![swath_az_write_example](imgs/palmdale_azimuth_compressed.png)
+![swath_az_write_example](imgs/palmdale_corner_reflectors.png)
 
 Some basic heuristic RFI mitigation is also available. I'm currently working on a better version that should work without as much guess work. The values in the commands below are probably good starting points for VV and VH, respectively.
 
