@@ -99,7 +99,7 @@ def download_dem(path, primary, segments):
         return mosaic.replace(path)
 
 
-def open_dem(path):
+def open_dem(path, *, strict=True):
     from osgeo import gdal, osr
     ds = gdal.Open(str(path))
     if ds is None:
@@ -121,7 +121,7 @@ def open_dem(path):
         x = inv[0]+inv[1]*lon+inv[2]*lat-.5
         y = inv[3]+inv[4]*lon+inv[5]*lat-.5
         z = map_coordinates(heights,[y,x],order=1,cval=np.nan)
-        if not np.isfinite(z).all():
+        if strict and not np.isfinite(z).all():
             raise ValueError('DEM coverage is incomplete. Include a buffer around the swath.')
         return z
     return lookup

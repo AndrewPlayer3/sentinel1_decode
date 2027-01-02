@@ -49,6 +49,16 @@ class InSARPanel(QWidget):
             pooling.addWidget(box)
         pooling.addWidget(QLabel('Apply with Generate maps • 1 × 1 gives unit coherence for nonzero samples'))
         pooling.addStretch()
+        self.spacing = QSpinBox()
+        self.spacing.setRange(10,2000)
+        self.spacing.setValue(90)
+        self.spacing.setSuffix(" m")
+        self.geocode = QPushButton("Geocode…")
+        self.geocode.setEnabled(False)
+        self.geocode.clicked.connect(self.open_map)
+        pooling.addWidget(QLabel("Map spacing"))
+        pooling.addWidget(self.spacing)
+        pooling.addWidget(self.geocode)
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.solve = QPushButton('Unwrap with SNAPHU')
@@ -133,6 +143,9 @@ class InSARPanel(QWidget):
             self.reference = None
             self.results = results
             self.frequency = tracks[2]
+            self.primary = tracks[0]
+            self.dem_path = name
+            self.geocode.setEnabled(True)
             self.solve.setEnabled(True)
             self.layer.setCurrentIndex(0)
             self.layer.setEnabled(False)
@@ -150,6 +163,35 @@ class InSARPanel(QWidget):
             return
         except Exception as exc:
             QMessageBox.warning(self,'Could not generate maps',str(exc))
+        finally:
+            bar.close()
+
+    def open_map(self):
+        from viewer_geocode import geocode, map_layers
+        from viewer_map_panel import GeographicPanel
+        bar = QProgressDialog('Geocoding radar grid…','Cancel',0,1000,self)
+        bar.setWindowModality(Qt.WindowModal)
+        bar.setMinimumDuration(0)
+        def advance(fraction):
+            bar.setValue(round(fraction*1000))
+            if bar.wasCanceled():
+                raise InterruptedError
+        try:
+            advance(0)
+            t,r,layers = map_layers(self.results,self.solution,self.frequency,self.reference)
+            dem = open_dem(self.dem_path,strict=False) if self.dem_path else None
+            spacing = self.spacing.value()
+            grid = geocode(self.primary,t,r,dem,spacing,advance)
+            metadata = dict(spacing_m=spacing,orbit=self.model,looks=self.looks,
+                            sources=self.sources,reference_rc=self.reference or 'largest component median',
+                            radar_frequency_hz=self.frequency)
+            if self.solution is not None:
+                metadata['unwrap_threshold'] = self.solve_threshold
+            GeographicPanel(self,grid,layers,metadata).show()
+        except InterruptedError:
+            pass
+        except Exception as exc:
+            QMessageBox.warning(self,'Geocoding failed',str(exc))
         finally:
             bar.close()
 

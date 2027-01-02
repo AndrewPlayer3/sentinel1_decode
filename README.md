@@ -231,6 +231,14 @@ Install the [SNAPHU executable](https://web.stanford.edu/group/radar/softwareand
 
 When a single timing offset and range slope cannot describe the overlap phase, ESD tests a denser local fit using circular averaging. It tapers corrections near half-cycle ambiguity and suppresses unsupported regions. Alternating strips are reserved for checking the fit.
 
+#### Geocoding InSAR maps
+
+In **Compare → InSAR**, generate the maps, optionally unwrap and set a LOS reference, then choose **Map spacing** and click **Geocode…**. A north-up window opens with longitude, latitude and a hover readout. Select a layer or use **Export all bands as GeoTIFF…**. The window captures the current results. Geocode again after changing the reference or unwrapping.
+
+The viewer uses the reference orbit selected for map generation and the same ellipsoid or DEM. At each geographic pixel center it solves for zero-Doppler time and slant range and samples the nearest mosaic cell. This avoids interpolating across phase wraps and component boundaries. WGS84 longitude and latitude are in degrees (EPSG:4326). Spacing is nominal at the swath center, with a 90 m default. Finer spacing increases file size without increasing the native resolution. Polar and antimeridian-crossing grids are unsupported.
+
+The float32 GeoTIFF requires GDAL. Bands are coherence and wrapped phase (radians), followed after SNAPHU by unwrapped phase (radians), component ID and LOS displacement (meters, positive toward the satellite). NaN marks no data. The wrapped band preserves the samples before display masking. The LOS reference is unchanged and only its connected component has displacement. DEM correction does not resolve radar layover or shadow.
+
 #### Doppler centroid
 
 For IW azimuth-compressed data, select **Plot Doppler** to compare the fitted Doppler centroid in Hz against slant range in km. The plot uses the swaths or segments selected in the main window. Click a curve or select a burst from the list to see its coefficients. Select **All bursts** to compare the curves again. If an older JSON file lacks the fit, run **Azimuth Compress** and choose **Overwrite** to generate it.
