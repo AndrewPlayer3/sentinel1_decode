@@ -9,7 +9,77 @@
 #include "packet.h"
 
 
-void spectrogram_command(char *argv[], std::unordered_map<std::string, bool>& options)
+struct WriteOptions
+{
+    ProcessingOptions processing;
+    std::unordered_map<std::string, bool> scaling = {
+        {"--norm", false}, {"--norm_log", false}, {"--mag", false},
+        {"--real", false}, {"--imag", false}
+    };
+};
+
+// Keep only positional arguments for the existing command validators.
+static WriteOptions parse_write_options(int argc, char* argv[])
+{
+    WriteOptions options;
+    auto& p = options.processing;
+    int next = 2;
+    for (int i = 2; i < argc; ++i)
+    {
+        const std::string arg = argv[i];
+        if (arg == "--")
+        {
+            while (++i < argc) argv[next++] = argv[i];
+            break;
+        }
+        if (!arg.starts_with("--"))
+        {
+            argv[next++] = argv[i];
+            continue;
+        }
+        if (options.scaling.contains(arg))
+        {
+            options.scaling[arg] = true;
+            continue;
+        }
+        const auto eq = arg.find('=');
+        const auto key = arg.substr(0, eq);
+        auto number = [&]() {
+            if (eq == std::string::npos && ++i >= argc)
+                throw std::invalid_argument("Missing value for " + key);
+            const std::string value = eq == std::string::npos ? argv[i] : arg.substr(eq + 1);
+            size_t used = 0;
+            double parsed;
+            try { parsed = std::stod(value, &used); }
+            catch (const std::exception&) { used = 0; }
+            if (!used || used != value.size() || !std::isfinite(parsed))
+                throw std::invalid_argument("Expected a finite number for " + key);
+            return parsed;
+        };
+        if (arg == "--compensate-instrument-delay") p.compensate_instrument_delay = true;
+        else if (arg == "--no-range-window") p.range_alpha = 1;
+        else if (arg == "--no-azimuth-window") p.azimuth_alpha = 1;
+        else if (key == "--range-window" || key == "--azimuth-window")
+        {
+            const double alpha = number();
+            if (alpha < 0.5 || alpha > 1)
+                throw std::invalid_argument(key + " coefficient must be between 0.5 and 1");
+            if (key == "--range-window") p.range_alpha = alpha;
+            else p.azimuth_alpha = alpha;
+        }
+        else if (key == "--doppler-bandwidth")
+        {
+            p.doppler_bandwidth_hz = number();
+            if (p.doppler_bandwidth_hz <= 0)
+                throw std::invalid_argument("Doppler bandwidth must be positive (Hz)");
+        }
+        else throw std::invalid_argument("Unknown option " + arg);
+    }
+    argv[next] = nullptr;
+    return options;
+}
+
+void spectrogram_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "azimuth_line", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "int", "path", "string"};
@@ -20,13 +90,13 @@ void spectrogram_command(char *argv[], std::unordered_map<std::string, bool>& op
     int azimuth_line     = std::stoi(argv[4]);
     std::string in_path  = std::string(argv[5]);
     std::string out_path = std::string(argv[6]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
     write_spectrogram(in_path, out_path, swath, burst_num, azimuth_line, scaling);
 }
 
 
-void burst_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void burst_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "path", "string"};
@@ -36,13 +106,13 @@ void burst_command(char *argv[], std::unordered_map<std::string, bool>& options)
     int burst_num        = std::stoi(argv[3]);
     std::string in_path  = std::string(argv[4]);
     std::string out_path = std::string(argv[5]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
     write_burst(in_path, out_path, swath, burst_num, scaling);
 }
 
 
-void swath_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void swath_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "path", "string"};
@@ -51,13 +121,13 @@ void swath_command(char *argv[], std::unordered_map<std::string, bool>& options)
     std::string swath    = std::string(argv[2]);
     std::string in_path  = std::string(argv[3]);
     std::string out_path = std::string(argv[4]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
     write_swath(in_path, out_path, swath, scaling);
 }
 
 
-void range_compressed_burst_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void range_compressed_burst_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "path", "string"};
@@ -67,13 +137,13 @@ void range_compressed_burst_command(char *argv[], std::unordered_map<std::string
     int burst_num        = std::stoi(argv[3]);
     std::string in_path  = std::string(argv[4]);
     std::string out_path = std::string(argv[5]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
-    write_range_compressed_burst(in_path, out_path, swath, burst_num, scaling);
+    write_range_compressed_burst(in_path, out_path, swath, burst_num, scaling, options.processing);
 }
 
 
-void range_compressed_swath_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void range_compressed_swath_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "path", "string"};
@@ -82,13 +152,13 @@ void range_compressed_swath_command(char *argv[], std::unordered_map<std::string
     std::string swath    = std::string(argv[2]);
     std::string in_path  = std::string(argv[3]);
     std::string out_path = std::string(argv[4]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
-    write_range_compressed_swath(in_path, out_path, swath, scaling);
+    write_range_compressed_swath(in_path, out_path, swath, scaling, options.processing);
 }
 
 
-void range_doppler_burst_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void range_doppler_burst_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "path", "string"};
@@ -98,13 +168,13 @@ void range_doppler_burst_command(char *argv[], std::unordered_map<std::string, b
     int burst_num        = std::stoi(argv[3]);
     std::string in_path  = std::string(argv[4]);
     std::string out_path = std::string(argv[5]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
-    write_range_doppler_burst(in_path, out_path, swath, burst_num, scaling);
+    write_range_doppler_burst(in_path, out_path, swath, burst_num, scaling, options.processing);
 }
 
 
-void range_doppler_swath_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void range_doppler_swath_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "path", "string"};
@@ -113,13 +183,13 @@ void range_doppler_swath_command(char *argv[], std::unordered_map<std::string, b
     std::string swath    = std::string(argv[2]);
     std::string in_path  = std::string(argv[3]);
     std::string out_path = std::string(argv[4]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
-    write_range_doppler_swath(in_path, out_path, swath, scaling);
+    write_range_doppler_swath(in_path, out_path, swath, scaling, options.processing);
 }
 
 
-void azimuth_compressed_burst_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void azimuth_compressed_burst_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "path", "string"};
@@ -129,13 +199,13 @@ void azimuth_compressed_burst_command(char *argv[], std::unordered_map<std::stri
     int burst_num        = std::stoi(argv[3]);
     std::string in_path  = std::string(argv[4]);
     std::string out_path = std::string(argv[5]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
-    write_azimuth_compressed_burst(in_path, out_path, swath, burst_num, scaling);
+    write_azimuth_compressed_burst(in_path, out_path, swath, burst_num, scaling, options.processing);
 }
 
 
-void azimuth_compressed_swath_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void azimuth_compressed_swath_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "path", "string"};
@@ -144,13 +214,13 @@ void azimuth_compressed_swath_command(char *argv[], std::unordered_map<std::stri
     std::string swath    = std::string(argv[2]);
     std::string in_path  = std::string(argv[3]);
     std::string out_path = std::string(argv[4]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
-    write_azimuth_compressed_swath(in_path, out_path, swath, scaling);
+    write_azimuth_compressed_swath(in_path, out_path, swath, scaling, options.processing);
 }
 
 
-void azimuth_compressed_burst_eccm_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void azimuth_compressed_burst_eccm_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "detection_threshold", "masking_threshold", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "int", "int", "path", "string"};
@@ -162,13 +232,13 @@ void azimuth_compressed_burst_eccm_command(char *argv[], std::unordered_map<std:
     int mitigation_threshold = std::stoi(argv[5]);
     std::string in_path      = std::string(argv[6]);
     std::string out_path     = std::string(argv[7]);
-    std::string scaling      = parse_scaling_mode(options);
+    std::string scaling      = parse_scaling_mode(options.scaling);
 
-    write_azimuth_compressed_burst_eccm(in_path, out_path, swath, burst_num, detection_threshold, mitigation_threshold, scaling);
+    write_azimuth_compressed_burst_eccm(in_path, out_path, swath, burst_num, detection_threshold, mitigation_threshold, scaling, options.processing);
 }
 
 
-void azimuth_compressed_swath_eccm_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void azimuth_compressed_swath_eccm_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "detection_threshold", "masking_threshold", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "int", "path", "string"};
@@ -179,9 +249,9 @@ void azimuth_compressed_swath_eccm_command(char *argv[], std::unordered_map<std:
     int mitigation_threshold = std::stoi(argv[4]);
     std::string in_path      = std::string(argv[5]);
     std::string out_path     = std::string(argv[6]);
-    std::string scaling      = parse_scaling_mode(options);
+    std::string scaling      = parse_scaling_mode(options.scaling);
 
-    write_azimuth_compressed_swath_eccm(in_path, out_path, swath, detection_threshold, mitigation_threshold, scaling);
+    write_azimuth_compressed_swath_eccm(in_path, out_path, swath, detection_threshold, mitigation_threshold, scaling, options.processing);
 }
 
 
@@ -219,12 +289,17 @@ static void save_cf32(const CF_VEC_2D& data, const std::string& output,
 
     // Keep a rectangular file even when raw blocks have different range widths.
     std::vector<std::complex<float>> buffer(cols);
+    const std::size_t interval = std::max<std::size_t>(1, data.size() / 20);
+    std::size_t written = 0;
     for (const auto& row : data)
     {
         std::copy(row.begin(), row.end(), buffer.begin());
         std::fill(buffer.begin() + row.size(), buffer.end(), std::complex<float>{});
         file.write(reinterpret_cast<const char*>(buffer.data()), cols * sizeof(buffer.front()));
         if (!file) break;
+        ++written;
+        if (written % interval == 0 || written == data.size())
+            std::cout << "Writing CF32 " << written << " of " << data.size() << std::endl;
     }
     file.close();
     if (!file) throw std::runtime_error("Failed to write " + path);
@@ -235,7 +310,7 @@ static void save_cf32(const CF_VEC_2D& data, const std::string& output,
 }
 
 
-void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void save_burst_as_cf32_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "processing_level", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "string", "path", "string"};
@@ -249,7 +324,7 @@ void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 
     std::transform(proc.begin(), proc.end(), proc.begin(), ::tolower);
 
-    S1_Decoder s1(in_path);
+    S1_Decoder s1(in_path, options.processing);
     CF_VEC_2D data;
     MetadataWriter write_metadata;
 
@@ -284,7 +359,7 @@ void save_burst_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 }
 
 
-void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void save_swath_as_cf32_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "processing_level", "in_path", "out_path"};
     STRING_VEC_1D types = {"string", "string", "path", "string"};
@@ -297,7 +372,7 @@ void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 
     std::transform(proc.begin(), proc.end(), proc.begin(), ::tolower);
 
-    S1_Decoder s1(in_path);
+    S1_Decoder s1(in_path, options.processing);
     CF_VEC_2D data;
     MetadataWriter write_metadata;
 
@@ -332,7 +407,7 @@ void save_swath_as_cf32_command(char *argv[], std::unordered_map<std::string, bo
 }
 
 
-void from_cf32_command(char *argv[], std::unordered_map<std::string, bool>& options)
+void from_cf32_command(char *argv[], const WriteOptions& options)
 {
     STRING_VEC_1D args  = {"swath", "burst_num", "in_path", "cf32_path", "out_path"};
     STRING_VEC_1D types = {"string", "int", "path", "path", "string"};
@@ -343,9 +418,9 @@ void from_cf32_command(char *argv[], std::unordered_map<std::string, bool>& opti
     std::string in_path   = std::string(argv[4]);
     std::string cf32_path = std::string(argv[5]);
     std::string out_path  = std::string(argv[6]);
-    std::string scaling  = parse_scaling_mode(options);
+    std::string scaling  = parse_scaling_mode(options.scaling);
 
-    S1_Decoder s1(in_path);
+    S1_Decoder s1(in_path, options.processing);
     CF_VEC_2D data = s1.get_azimuth_compressed_burst(swath, burst_num, cf32_path);
 
     write_tif(data, out_path, scaling);
@@ -370,7 +445,12 @@ try
         "save_burst_as_cf32 [swath] [burst_num] [processing_level] [in_path] [out_path]",
         "save_swath_as_cf32 [swath] [processing_level] [in_path] [out_path]",
         "from_cf32 [swath] [burst_num] [raw_path] [cf32_path] [out_path]",
-        "Scaling Options: [--norm_log|--norm|--mag|--real|--imag]"
+        "Scaling Options: [--norm_log|--norm|--mag|--real|--imag]",
+        "Optional range correction: --compensate-instrument-delay (off by default)",
+        "Range compression: --range-window ALPHA | --no-range-window",
+        "Azimuth compression: --azimuth-window ALPHA | --no-azimuth-window",
+        "Defaults: range 0.65, azimuth 0.80. Use 0.5 for Hann, 0.54 for Hamming or 1 for no taper.",
+        "TOPSAR azimuth compression: --doppler-bandwidth HZ (default 330, below input PRF)"
     };
 
     if(argv[1] == NULL) 
@@ -382,14 +462,7 @@ try
 
     std::string command = std::string(argv[1]);
 
-    std::unordered_map<std::string, bool> options = {
-        {"--norm",     false},
-        {"--norm_log", false},
-        {"--mag",      false},
-        {"--real",     false},
-        {"--imag",     false}
-    };
-    options = parse_options(options, argv, 2);
+    const auto options = parse_write_options(argc, argv);
 
     if      (command == "burst")                         burst_command(&(argv[0]), options);
     else if (command == "swath")                         swath_command(&(argv[0]), options);

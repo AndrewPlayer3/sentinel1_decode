@@ -1,6 +1,6 @@
 #include "s1_decoder.h"
+#include <algorithm>
 #include <numeric>
-
 
 bool is_sm(const std::string& swath) { return STRIPMAP_SWATHS.contains(swath); }
 bool is_iw(const std::string& swath) { return IW_SWATHS.contains(swath); }
@@ -23,6 +23,7 @@ std::optional<DopplerPolynomial> S1_Decoder::get_doppler_polynomial(int burst) c
 void S1_Decoder::_set_packets()
 {
     _flat_packets = get_packets(_filename, 0);
+    _calibration = estimate_calibration(_flat_packets);
 
     for (L0Packet packet : _flat_packets) 
     {
@@ -122,7 +123,7 @@ CF_VEC_2D S1_Decoder::get_burst(
         signals[i] = packet.get_signal();
     }
 
-    _record_grid(burst_packets.front(), burst, signals.size());
+    _record_grid(burst_packets.front(), burst, signals.size(), Level::Raw);
     _level = Level::Raw;
     return signals;
 }
@@ -145,7 +146,7 @@ CF_VEC_2D S1_Decoder::_get_cal_swath(const std::string& swath)
         signals[i] = signal;
     }
 
-    _record_grid(swath_packets[0].front(), 0, signals.size());
+    _record_grid(swath_packets[0].front(), 0, signals.size(), Level::Raw);
     _level = Level::Raw;
     return signals;
 }
@@ -186,12 +187,13 @@ CF_VEC_2D S1_Decoder::get_swath(const std::string& swath)
 
     for (int i = 0; i < num_bursts; i++)
     {
-        std::cout << "Decoding Burst #" << i << " of " << num_bursts << "." << std::endl;
+        std::cout << "Processing " << (is_sm(swath) ? "block " : "burst ")
+                  << i + 1 << " of " << num_bursts << std::endl;
 
         PACKET_VEC_1D& burst = swath_packets[i];
 
         int num_packets = burst.size();
-        _record_grid(burst.front(), i, num_packets);
+        _record_grid(burst.front(), i, num_packets, Level::Raw);
 
         #pragma omp parallel for
         for (int j = 0; j < num_packets; j++)
@@ -225,7 +227,7 @@ CF_VEC_2D S1_Decoder::get_range_compressed_burst(
 CF_VEC_2D S1_Decoder::_range_product(PACKET_VEC_1D& packets, int index, bool doppler)
 {
     auto result = _range_compress(packets, true, doppler);
-    _record_grid(packets.front(), index, result.size());
+    _record_grid(packets.front(), index, result.size(), doppler ? Level::Doppler : Level::Range);
     return result;
 }
 
@@ -244,6 +246,7 @@ CF_VEC_2D S1_Decoder::_get_range_compressed_swath_sm(
 
     if (azimuth_blocks.size() == 1)
     {
+        std::cout << "Processing block 1 of 1" << std::endl;
         return _range_product(azimuth_blocks[0], 0, range_doppler);
     }
 
@@ -251,6 +254,7 @@ CF_VEC_2D S1_Decoder::_get_range_compressed_swath_sm(
 
     for (unsigned int i = 0; i < azimuth_blocks.size(); i++)
     {        
+        std::cout << "Processing block " << i + 1 << " of " << azimuth_blocks.size() << std::endl;
         CF_VEC_2D range_compressed_az_block = _range_product(azimuth_blocks[i], i, range_doppler);
 
         int rows = range_compressed_az_block.size();
@@ -286,7 +290,7 @@ CF_VEC_2D S1_Decoder::_get_range_compressed_swath_iw(
 
     for (int i = 0; i < num_bursts; i++)
     {
-        std::cout << "Range Compressing Burst #" << i << std::endl;
+        std::cout << "Processing burst " << i + 1 << " of " << num_bursts << std::endl;
         CF_VEC_2D range_compressed_burst = _range_product(packets[i], i, range_doppler);
         int num_azimuth_lines = range_compressed_burst.size();
         for (int j = 0; j < num_azimuth_lines; j++)
@@ -335,7 +339,11 @@ CF_VEC_2D S1_Decoder::get_azimuth_compressed_burst(
     _validate_request(swath, burst);    
 
     PACKET_VEC_1D packets = _echo_packets[swath][burst];
-    auto result = _azimuth_compress(packets, burst, true, cf32_file);
+    if (is_sm(swath) && std::any_of(packets.begin(), packets.end(), [&](const L0Packet& packet) {
+            return packet.get_num_quads() != packets.front().get_num_quads();
+        }))
+        throw std::invalid_argument("Stripmap range width changes within this burst. Process the swath to focus each block separately.");
+    auto result = _azimuth_compress(packets, burst, is_iw(swath), cf32_file);
     _level = Level::Azimuth;
     return result;
 }
@@ -351,7 +359,7 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_iw(const std::string& swath)
 
     for (int i = 0; i < num_bursts; i++)
     {
-        std::cout << "Azimuth Compressing Burst #" << i 
+        std::cout << "Processing burst " << i + 1 << " of " << num_bursts
                   << std::endl
                   << "Burst #" << i << " contains " << packets[i].size() << " packets." 
                   << std::endl; 
@@ -392,6 +400,7 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
 
     if (azimuth_blocks.size() == 1)
     {
+        std::cout << "Processing block 1 of 1" << std::endl;
         return _azimuth_compress(azimuth_blocks[0], 0);
     }
 
@@ -401,6 +410,7 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
 
     for (unsigned int i = 0; i < num_blocks; i++)
     {
+        std::cout << "Processing block " << i + 1 << " of " << num_blocks << std::endl;
         CF_VEC_2D azimuth_compressed_az_block = _azimuth_compress(azimuth_blocks[0], i);
 
         int rows = azimuth_compressed_az_block.size();
@@ -420,7 +430,6 @@ CF_VEC_2D S1_Decoder::_get_azimuth_compressed_swath_sm(const std::string& swath)
         }
 
         azimuth_blocks.erase(azimuth_blocks.begin());
-        std::cout << azimuth_blocks.size() << std::endl;
         azimuth_blocks.shrink_to_fit();
     }
 
@@ -584,13 +593,28 @@ CF_VEC_2D S1_Decoder::_range_compress(
     }
 
     int chirp_len = packets[0].get_replica_chirp_length();
+    if (_processing.compensate_instrument_delay && _calibration.sequences.empty())
+        throw std::runtime_error("Instrument delay compensation requires valid calibration sequences (" +
+                                 _calibration.status + ")");
     pad_radar_data(range_compressed, chirp_len);
     compute_axis_dft_in_place(range_compressed, 0, 1, false);
 
     std::cout << "Range Compressing" << std::endl;
 
-    CF_VEC_1D ref_chirp = packets[0].get_replica_chirp();
+    CF_VEC_1D ref_chirp = packets[0].get_replica_chirp(_processing.range_alpha);
     CF_VEC_1D reference_function = get_reference_function(ref_chirp);
+    if (_processing.compensate_instrument_delay)
+    {
+        // A delayed echo has phase -2*pi*f*delay. Advance it on the padded
+        // grid before cropping, keeping the physical sample coordinates fixed.
+        const double fs = first_packet.get_range_sample_rate() * 1e6;
+        const double delay = _calibration.delay_s;
+        if (std::abs(delay * fs) >= chirp_len)
+            throw std::runtime_error("Instrument delay exceeds range padding");
+        const auto freq = fftfreq(reference_function.size(), 1.0 / fs);
+        for (size_t j = 0; j < freq.size(); ++j)
+            reference_function[j] *= std::polar(1.0, 2 * PI * freq[j] * delay);
+    }
 
     for (int i = 0; i < num_packets; i++)
     {
@@ -624,35 +648,27 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, int index, const
     int num_packets = packets.size();
     int num_samples = 2 * packets[0].get_num_quads();
 
-    CF_VEC_2D radar_data;
+    const double pri = first_packet.get_pri() * 1e-6;
+    const double prf = 1 / pri;
+    const double doppler_bandwidth = _processing.doppler_bandwidth_hz;
+    if (tops_mode && !(doppler_bandwidth > 0 && doppler_bandwidth < prf))
+        throw std::invalid_argument("Doppler bandwidth must be positive and below the input PRF of "
+                                    + std::to_string(prf) + " Hz");
 
-    if (tops_mode) radar_data = _range_compress(packets, true, false, cf32_file);
-    else radar_data = _range_compress(packets, false, true, cf32_file);
+    // Crop the padded pulse in range time, before transforming either mode to Doppler.
+    CF_VEC_2D radar_data = _range_compress(packets, true, false, cf32_file);
+    const D_VEC_1D slant_ranges = first_packet.get_slant_ranges();
+    const double range_rate = first_packet.get_range_sample_rate() * 1e6;
+    const double range_spacing = SPEED_OF_LIGHT / (2 * range_rate);
+    const D_VEC_1D range_freqs = fftfreq(num_samples, 1.0 / range_rate);
 
-    D_VEC_1D slant_ranges = packets[0].get_slant_ranges();
-
-    std::cout << "Slant Ranges: "
-              << slant_ranges[0] << ", " << slant_ranges.back() << std::endl;
-
-    D_VEC_1D v_0 = _state_vectors.velocities[0];
-
-    double v_norm = std::sqrt(std::pow(v_0[0], 2.0) + std::pow(v_0[1], 2.0) + std::pow(v_0[2], 2.0));
-    double pri = packets[0].get_pri() * 1e-6;
-    double prf = 1 / pri;
-    double burst_length_seconds = double(num_packets) / prf;
-    double doppler_bandwidth = 330;
-    double t0 = first_packet.get_time();
-    double time_delta = burst_length_seconds / prf;
-    double range_dec_sample_rate = first_packet.get_range_sample_rate() * 1e+6;
-    double dc_rate;
-
-    D_VEC_1D slant_range_times = first_packet.get_slant_range_times();
-
-    std::cout << range_dec_sample_rate << std::endl;
-    std::cout << slant_range_times.front() << " " << slant_range_times.back() << std::endl;
-
-    D_VEC_1D range_freqs = linspace(-range_dec_sample_rate / 2, range_dec_sample_rate / 2, num_samples);
-    D_VEC_1D az_freqs(num_packets);
+    // Doppler bins share a common aperture reference, not one orbit time per bin.
+    const double center_time = first_packet.get_time() + (num_packets / 2) * pri;
+    const STATE_VECTOR state = _state_vectors.interpolate(center_time);
+    const D_VEC_1D& v = state.velocity;
+    const D_VEC_1D vr = get_effective_velocities(_state_vectors, state, center_time, slant_ranges);
+    D_VEC_1D az_freqs;
+    double dc_rate = 0;
     DopplerPolynomial polynomial{};
     D_VEC_1D doppler_centroid(num_samples);
     D_VEC_1D az_fm_rate(num_samples);
@@ -660,48 +676,32 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, int index, const
 
     if (tops_mode)
     {
+        const D_VEC_1D& initial = _state_vectors.velocities[0];
+        const double v_norm = std::sqrt(initial[0]*initial[0] + initial[1]*initial[1] + initial[2]*initial[2]);
         dc_rate = get_doppler_centroid_rate(packets, v_norm);
 
         doppler_centroid = get_doppler_centroid(
             radar_data,
             dc_rate,
-            burst_length_seconds,
+            steering_offset_hz(packets, _echo_packets.at(_swath), dc_rate, prf),
             first_packet,
             50,
             &polynomial
         );
 
-        const auto state = _state_vectors.interpolate(t0 + (num_packets / 2) * pri);
-        const auto& v = state.velocity;
-        const auto vr = get_effective_velocities(
-            state.position, std::hypot(v[0], v[1], v[2]), slant_ranges);
         for (int j = 0; j < num_samples; ++j)
             az_fm_rate[j] = -2 * vr[j] * vr[j] / (WAVELENGTH * slant_ranges[j]);
 
-        auto unfolded = azimuth_frequency_ufr(
-            radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth);
+        FrequencyUFRResult unfolded = azimuth_frequency_ufr(radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth);
         radar_data = std::move(unfolded.data);
         az_freqs = std::move(unfolded.frequencies);
         df = unfolded.df;
-        t0 += (num_packets / 2) * pri;
-        time_delta = 0.0;
         num_packets = radar_data.size();
     }
-
-    D_VEC_2D positions(num_packets, D_VEC_1D(3));
-    D_VEC_1D velocities_norm(num_packets);
-
-    for (int i = 0; i < num_packets; i++)
+    else
     {
-        double t = t0 + time_delta * i;
-
-        STATE_VECTOR state_vector = _state_vectors.interpolate(t);
-
-        D_VEC_1D v = state_vector.velocity;
-        D_VEC_1D p = state_vector.position;
-
-        positions[i]  = p;
-        velocities_norm[i] = sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+        compute_axis_dft_in_place(radar_data, 0, 0, false);
+        az_freqs = fftfreq(num_packets, pri);
     }
 
     fftw_plan forward_plan = fftw_plan_dft_1d(
@@ -720,80 +720,44 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, int index, const
         FFTW_ESTIMATE
     ); 
 
-    if (!tops_mode)
-        az_freqs = linspace(-prf/2, prf/2, num_packets);
-
-    const D_VEC_1D frequency_offset(num_samples, 0.0);
-
     std::cout << "Azimuth Compressing" << std::endl;
 
-    D_VEC_1D time_corrections = first_packet.get_timing_corrections();
+    const D_VEC_1D time_corrections = first_packet.get_timing_corrections();
+    const double ref_range = slant_ranges[num_samples / 2];
 
-    CF_VEC_1D az_filter(num_packets);
-    CF_VEC_1D filter_energies(num_samples);
-
-    double ref_range = slant_ranges[num_samples / 2];
+    D_VEC_1D gain(num_samples);
+    for (int j = 0; j < num_samples; ++j)
+    {
+        gain[j] = std::sqrt(std::pow(ref_range / slant_ranges[j], 3.0));
+    }
 
     #pragma omp parallel for
-    for (int i = 0; i < num_packets; i++)
+    for (int i = 0; i < num_packets; ++i)
     {
-        if (tops_mode)
-        {
-            fftw_execute_dft(
-                forward_plan,
-                reinterpret_cast<fftw_complex*>(radar_data[i].data()),
-                reinterpret_cast<fftw_complex*>(radar_data[i].data())
-            );
-        }
+        auto& range_line = radar_data[i];
+        auto range_line_copy = range_line;
+        auto* buffer = reinterpret_cast<fftw_complex*>(range_line.data());
+        fftw_execute_dft(forward_plan, buffer, buffer);
+        const auto rcmc_factors = apply_secondary_range_compression(range_line, vr, slant_ranges, range_freqs, az_freqs[i]);
+        fftw_execute_dft(inverse_plan, buffer, buffer);
 
-        CF_VEC_1D& range_line = radar_data[i];
+        for (int j = 0; j < num_samples; ++j)
+            range_line[j] /= gain[j];
 
-        D_VEC_1D effective_velocities = get_effective_velocities(
-            positions[i],
-            velocities_norm[i],
-            slant_ranges
-        );
+        apply_range_cell_migration_correction(range_line, slant_ranges, range_spacing, rcmc_factors);
 
-        D_VEC_1D rcmc_factors = apply_secondary_range_compression(
-            range_line,
-            effective_velocities,
-            slant_ranges,
-            range_freqs,
-            frequency_offset,
-            az_freqs[i]
-        );
-
-        fftw_execute_dft(
-            inverse_plan,
-            reinterpret_cast<fftw_complex*>(radar_data[i].data()),
-            reinterpret_cast<fftw_complex*>(radar_data[i].data())
-        );
-
-        if (not tops_mode)
-        {
-            fftshift_in_place(radar_data[i]);
-        }
-
-        for (int j = 0; j < num_samples; j++)
-        {
-            radar_data[i][j] /= std::sqrt( std::pow( ref_range / slant_ranges[j], 3.0 ) );
-        }
-
-        apply_range_cell_migration_correction(
-            range_line,
-            slant_ranges,
-            range_freqs,
-            rcmc_factors
-        );
-
+        // Stripmap data stay in FFT order. Center only the taper's index.
+        const int window_bin = (i + num_packets / 2) % num_packets;
+        const double alpha = _processing.azimuth_alpha;
+        const double window = tops_mode || alpha == 1 || num_packets == 1 ? 1.0 :
+            alpha - (1 - alpha) * std::cos(2 * PI * window_bin / (num_packets - 1));
         for (int j = 0; j < num_samples; j++)
         {
             double rcmc_factor = rcmc_factors[j];
             double slant_range = slant_ranges[j];
 
-            double window = tops_mode ? 1.0 : (0.5 * (1.0 - std::cos(2.0 * PI * i / (double(num_packets) - 1))));
             std::complex<double> time_correction = std::exp( 2.0 * I * PI * az_freqs[i] * time_corrections[j] );
-            std::complex<double> az_filter = std::exp(4.0 * I * PI * slant_range * rcmc_factor / WAVELENGTH);
+            std::complex<double> az_filter = std::exp(4.0 * I * PI * slant_range * (rcmc_factor - 1.0) / WAVELENGTH);
 
             range_line[j] *= az_filter * time_correction * window;
         }        
@@ -808,9 +772,14 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, int index, const
     if (tops_mode)
     {
         radar_data = azimuth_time_ufr(
-            radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth, df, &focus);
+            radar_data, doppler_centroid, az_fm_rate, dc_rate, prf, doppler_bandwidth, df, &focus, _processing.azimuth_alpha);
     }
-    _record_grid(first_packet, index, radar_data.size());
+    _record_grid(first_packet, index, radar_data.size(), Level::Azimuth);
+    const double center_speed = vr[num_samples / 2];
+    const double line_rate = tops_mode ? focus.sampling_rate_hz : prf;
+    const double spacing = center_speed * center_speed / (std::hypot(v[0], v[1], v[2]) * line_rate);
+    if (std::isfinite(spacing) && spacing > 0)
+        _grids.back().azimuth_spacing_m = spacing;
     if (tops_mode)
     {
         _grids.back().focus = focus;

@@ -21,6 +21,8 @@ Description: Some data structs/tables and constants containing information neces
 const std::complex<double> I(0.0, 1.0); 
 
 const double PI             = 3.14159265358979;
+inline constexpr double DEFAULT_RANGE_ALPHA = 0.65;
+inline constexpr double DEFAULT_AZIMUTH_ALPHA = 0.80;
 const double SPEED_OF_LIGHT = 299792458.0;
 
 const double SEMI_MAJOR   = 6378137.0;     // WGS84

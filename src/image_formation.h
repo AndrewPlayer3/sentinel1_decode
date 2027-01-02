@@ -47,26 +47,24 @@ struct FocusedTimeGrid
 
 CF_VEC_2D azimuth_time_ufr(
     const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
-    double dc_rate, double prf, double bd, double df, FocusedTimeGrid* grid = nullptr);
+    double dc_rate, double prf, double bd, double df, FocusedTimeGrid* grid = nullptr,
+    double alpha = DEFAULT_AZIMUTH_ALPHA);
 
 D_VEC_1D get_effective_velocities(
-    const D_VEC_1D& position,
-    const double& velocity,
-    const D_VEC_1D& slant_ranges
-);
+    const STATE_VECTORS& orbit, const STATE_VECTOR& state, double time,
+    const D_VEC_1D& slant_ranges);
 
 D_VEC_1D apply_secondary_range_compression(
     CF_VEC_1D& range_line,
     const D_VEC_1D& effective_velocities,
     const D_VEC_1D& slant_ranges,
     const D_VEC_1D& range_freqs,
-    const D_VEC_1D& doppler_centroids,
-    const double& az_freq
+    double az_freq
 );
 
 void apply_range_cell_migration_correction(
     CF_VEC_1D& range_line,
     const D_VEC_1D& slant_ranges,
-    const D_VEC_1D& range_freqs,
+    double range_spacing,
     const D_VEC_1D& rcmc_factors
 );

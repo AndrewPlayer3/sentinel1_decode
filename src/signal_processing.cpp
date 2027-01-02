@@ -156,7 +156,7 @@ CF_VEC_1D quadratic_resample(const CF_VEC_1D& arr, const int& num_output_samples
 
 
 /* Source: ChatGPT */
-D_VEC_1D polyfit(const D_VEC_1D& x, const D_VEC_1D& y) 
+D_VEC_1D polyfit(const D_VEC_1D& x, const D_VEC_1D& y, const D_VEC_1D& weights)
 {
     const int N = x.size();
 
@@ -166,7 +166,7 @@ D_VEC_1D polyfit(const D_VEC_1D& x, const D_VEC_1D& y)
 
     // Compute summations
     for (int i = 0; i < N; ++i) {
-        double xi = 1.0;
+        double xi = weights.empty() ? 1.0 : weights.at(i);
         for (int j = 0; j <= 4; ++j) {
             if (j <= 2) Sy[j] += xi * y[i];
             Sx[j] += xi;

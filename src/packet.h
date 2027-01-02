@@ -198,10 +198,12 @@ public:
     [[nodiscard]] std::string get_error_status() const;
     [[nodiscard]] std::string get_swath() const;
 
+    [[nodiscard]] double receive_start_time_s() const;
+    // Compressed grid, optionally resampled across its first and last samples.
     [[nodiscard]] D_VEC_1D get_slant_ranges(int num_ranges=0) const;
     [[nodiscard]] D_VEC_1D get_slant_range_times(int num_times=0) const;
     [[nodiscard]] D_VEC_1D get_timing_corrections() const;
-    [[nodiscard]] CF_VEC_1D get_replica_chirp() const;
+    [[nodiscard]] CF_VEC_1D get_replica_chirp(double alpha = DEFAULT_RANGE_ALPHA) const;
     [[nodiscard]] CF_VEC_1D get_signal();
 
 

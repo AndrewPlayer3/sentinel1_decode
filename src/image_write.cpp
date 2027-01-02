@@ -97,9 +97,10 @@ void write_range_compressed_swath(
     const std::string& in_filename,
     const std::string& out_filename,
     const std::string& swath_name,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     CF_VEC_2D range_compressed_swath = s1.get_range_compressed_swath(swath_name);
     write_tif(range_compressed_swath, out_filename, scaling_mode);
 }
@@ -110,9 +111,10 @@ void write_range_compressed_burst(
     const std::string& out_filename,
     const std::string& swath_name,
     const int&         burst_num,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     CF_VEC_2D range_compressed_burst = s1.get_range_compressed_burst(swath_name, burst_num);
     write_tif(range_compressed_burst, out_filename, scaling_mode);
 }
@@ -123,9 +125,10 @@ void write_range_doppler_burst(
     const std::string& out_filename,
     const std::string& swath_name,
     const int&         burst_num,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     CF_VEC_2D range_compressed_burst = s1.get_range_compressed_burst(swath_name, burst_num, true);
     write_tif(range_compressed_burst, out_filename, scaling_mode);
 }
@@ -135,9 +138,10 @@ void write_range_doppler_swath(
     const std::string& in_filename,
     const std::string& out_filename,
     const std::string& swath_name,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     CF_VEC_2D range_compressed_swath = s1.get_range_compressed_swath(swath_name, true);
     write_tif(range_compressed_swath, out_filename, scaling_mode);
 }
@@ -148,9 +152,10 @@ void write_azimuth_compressed_burst(
     const std::string& out_filename,
     const std::string& swath_name,
     const int&         burst_num,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     CF_VEC_2D azimuth_compressed_burst = s1.get_azimuth_compressed_burst(swath_name, burst_num);
     write_tif(azimuth_compressed_burst, out_filename, scaling_mode);
 }
@@ -160,9 +165,10 @@ void write_azimuth_compressed_swath(
     const std::string& in_filename,
     const std::string& out_filename,
     const std::string& swath_name,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     CF_VEC_2D azimuth_compressed_swath = s1.get_azimuth_compressed_swath(swath_name);
     write_tif(azimuth_compressed_swath, out_filename, scaling_mode);
 }
@@ -175,9 +181,10 @@ void write_azimuth_compressed_burst_eccm(
     const int&         burst_num,
     const int&         detection_threshold,
     const int&         mitigation_threshold,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     s1.apply_eccm(detection_threshold, mitigation_threshold);
     CF_VEC_2D azimuth_compressed_burst = s1.get_azimuth_compressed_burst(swath_name, burst_num);
     write_tif(azimuth_compressed_burst, out_filename, scaling_mode);
@@ -190,9 +197,10 @@ void write_azimuth_compressed_swath_eccm(
     const std::string& swath_name,
     const int&         detection_threshold,
     const int&         mitigation_threshold,
-    const std::string& scaling_mode
+    const std::string& scaling_mode,
+    const ProcessingOptions& processing
 ) {
-    S1_Decoder s1(in_filename);
+    S1_Decoder s1(in_filename, processing);
     s1.apply_eccm(detection_threshold, mitigation_threshold);
     CF_VEC_2D azimuth_compressed_swath = s1.get_azimuth_compressed_swath(swath_name);
     write_tif(azimuth_compressed_swath, out_filename, scaling_mode);

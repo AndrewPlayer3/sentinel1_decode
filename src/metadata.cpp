@@ -4,7 +4,7 @@
 #include <fstream>
 #include <nlohmann/json.hpp>
 
-void S1_Decoder::_record_grid(const L0Packet& packet, int index, std::size_t rows)
+void S1_Decoder::_record_grid(const L0Packet& packet, int index, std::size_t rows, Level level)
 {
     const auto offset = _grids.empty() ? 0 : _grids.back().row_offset + _grids.back().rows;
     const double pri = packet.get_pri() * 1e-6;
@@ -21,7 +21,8 @@ void S1_Decoder::_record_grid(const L0Packet& packet, int index, std::size_t row
         .coarse_time = packet.secondary_header("coarse_time"),
         .fine_time = packet.secondary_header("fine_time"),
         .range_rate_hz = rate,
-        .first_range_m = packet.get_slant_ranges(2).front(),
+        .first_range_m = level == Level::Raw ? packet.receive_start_time_s() * SPEED_OF_LIGHT / 2
+                                             : packet.get_slant_ranges(1).front(),
         .input_prf_hz = 1.0 / pri,
         .pulse_length_s = packet.get_pulse_length() * 1e-6,
         .chirp_rate_hz_per_s = packet.get_tx_ramp_rate() * 1e12,
@@ -72,6 +73,43 @@ void S1_Decoder::_write_metadata(const std::string& filename, Level level) const
         {"cols", width},
         {"segments", json::array()}
     };
+    if (level == Level::Azimuth && _state_vectors.times.size() >= 2)
+    {
+        // Same GPS epoch as the packet timestamps. Keep full double precision
+        // so repeat-pass registration can interpolate in Earth-fixed coordinates.
+        info["orbit"] = {
+            {"frame", "ECEF"},
+            {"gps_seconds", _state_vectors.times},
+            {"position_m", _state_vectors.positions},
+            {"velocity_m_s", _state_vectors.velocities}
+        };
+    }
+    const auto& cal = calibration();
+    auto& summary = info["instrument_calibration"];
+    summary = {
+        {"status", cal.status},
+        {"requested", _processing.compensate_instrument_delay},
+        {"applied", _processing.compensate_instrument_delay && level != Level::Raw},
+        {"packet_count", cal.packet_count},
+        {"valid_sequences", cal.sequences.size()},
+        {"rejected_sequences", cal.rejected_sequences}
+    };
+    if (!cal.sequences.empty())
+    {
+        summary["method"] = cal.method;
+        summary["sampling_rate_hz"] = cal.sampling_rate_hz;
+        summary["reference_source"] = "first_calibration_sample";
+        summary["instrument_delay_s"] = cal.delay_s;
+        summary["delay_stddev_s"] = cal.stddev_s;
+        summary["range_equivalent_m"] = cal.delay_s * SPEED_OF_LIGHT / 2;
+        for (const auto& seq : cal.sequences)
+            summary["sequences"].push_back({
+                {"first_pri", seq.first_pri},
+                {"peak_samples", seq.peak_samples},
+                {"delay_s", seq.delay_s},
+                {"peak_to_rms_db", seq.peak_to_rms_db}
+            });
+    }
     switch (level)
     {
         case Level::Raw: info["processing_level"] = "raw"; break;
@@ -101,6 +139,14 @@ void S1_Decoder::_write_metadata(const std::string& filename, Level level) const
             {"pulse_start_frequency_hz", grid.start_frequency_hz},
             {"chirp_bandwidth_hz", std::abs(grid.chirp_rate_hz_per_s) * grid.pulse_length_s}
         };
+        auto record_window = [&](const std::string& axis, double alpha) {
+            segment[axis + "_window"] = alpha == 1 ? "none" : alpha == 0.5 ? "hann" :
+                                        alpha == 0.54 ? "hamming" : "generalized_cosine";
+            segment[axis + "_window_coefficient"] = alpha;
+        };
+        if (level != Level::Raw) record_window("range", _processing.range_alpha);
+        if (level == Level::Azimuth) record_window("azimuth", _processing.azimuth_alpha);
+
         if (level == Level::Doppler)
         {
             const double step = grid.input_prf_hz / grid.rows;
@@ -112,6 +158,8 @@ void S1_Decoder::_write_metadata(const std::string& filename, Level level) const
             segment["azimuth_sampling_rate_hz"] = grid.focus
                 ? grid.focus->sampling_rate_hz : grid.input_prf_hz;
         }
+        if (level == Level::Azimuth && grid.azimuth_spacing_m > 0)
+            segment["azimuth_spacing_m"] = grid.azimuth_spacing_m;
         if (level == Level::Azimuth && grid.focus)
         {
             segment["input_rows"] = grid.input_rows;
@@ -124,8 +172,17 @@ void S1_Decoder::_write_metadata(const std::string& filename, Level level) const
             segment["doppler_centroid"] = {
                 {"coefficients", grid.doppler->coefficients},
                 {"reference_time_s", grid.doppler->reference_time_s},
-                {"end_time_s", grid.doppler->end_time_s}
+                {"end_time_s", grid.doppler->end_time_s},
+                {"steering_offset_hz", grid.doppler->steering_offset_hz},
+                {"fine_estimates", json::array()}
             };
+            auto& estimates = segment["doppler_centroid"]["fine_estimates"];
+            for (const auto& e : grid.doppler->estimates)
+                estimates.push_back({
+                    {"slant_range_time_s", e.time_s}, {"frequency_hz", e.frequency_hz},
+                    {"coherence", e.coherence}, {"residual_hz", e.residual_hz},
+                    {"weight", e.weight}
+                });
         }
         info["segments"].push_back(std::move(segment));
     }

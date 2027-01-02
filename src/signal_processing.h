@@ -42,7 +42,8 @@ CF_VEC_1D quadratic_resample(
 
 D_VEC_1D polyfit(
     const D_VEC_1D& x,
-    const D_VEC_1D& y
+    const D_VEC_1D& y,
+    const D_VEC_1D& weights = {}
 );
 
 double polyval(

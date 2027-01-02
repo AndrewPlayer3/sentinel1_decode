@@ -194,7 +194,7 @@ FrequencyUFRResult azimuth_frequency_ufr(
 
 CF_VEC_2D azimuth_time_ufr(
     const CF_VEC_2D& data, const D_VEC_1D& dc, const D_VEC_1D& ka,
-    double dc_rate, double prf, double bd, double df, FocusedTimeGrid* grid)
+    double dc_rate, double prf, double bd, double df, FocusedTimeGrid* grid, double alpha)
 {
     const double ks = -dc_rate;
     check_grid(data, dc, ka, ks, prf, bd);
@@ -204,15 +204,14 @@ CF_VEC_2D azimuth_time_ufr(
     const double tb = 1.0 / df; // no frequency decimation
     const int ref = nr / 2;
     const double center = -dc[ref] / ka[ref];
-    D_VEC_1D widths(nr), kt(nr), linear(nr);
+    D_VEC_1D kt(nr), linear(nr);
     for (int r = 0; r < nr; ++r)
     {
-        widths[r] = bd;
         kt[r] = -ka[r] * ks / (ks - ka[r]);
         linear[r] = (kt[r] + ka[r]) * (-dc[r] / ka[r]);
     }
 
-    const double available_duration = tb - (n * df - 2 * widths[ref]) / ka[ref];
+    const double available_duration = tb - (n * df - 2 * bd) / ka[ref];
     const double duration = TARGET_DURATION;
 
     if (!(duration > 0)) throw std::invalid_argument("Invalid focused time extent");
@@ -222,7 +221,7 @@ CF_VEC_2D azimuth_time_ufr(
     std::cout << "Available Duration: " << available_duration << std::endl;
     std::cout << "Target Duration: " << TARGET_DURATION << std::endl;
     std::cout << "Duration: " << duration << std::endl;
-    std::cout << "Dobbler Bandwidth: " << bd << std::endl;
+    std::cout << "Doppler Bandwidth: " << bd << std::endl;
 
     const int out = std::max(int(std::round(prf * tb)), int(std::ceil(duration * bd)));    
 
@@ -233,6 +232,15 @@ CF_VEC_2D azimuth_time_ufr(
     if (grid) *grid = {output_prf, start};
     const int first = int(std::floor(start / dt)) - 1;
     const int m = int(std::ceil(duration / dt)) + 4;
+    const double spacing = 1.0 / (m * dt);
+    D_VEC_1D window(m, 0.0);
+    for (int j = 0; j < m; ++j)
+    {
+        const double f = std::min(j, m - j) * spacing;
+        if (f <= bd / 2)
+            window[j] = alpha + (1 - alpha) * std::cos(2 * PI * f / bd);
+    }
+
     auto phase = [&](int r, double t) {
         return PI * t * (2 * linear[r] - kt[r] * t);
     };
@@ -249,7 +257,13 @@ CF_VEC_2D azimuth_time_ufr(
                 const int k = first + j;
                 rows[r - offset][j] = data[wrap_bin(k, n)][r] * std::polar(1.0, phase(r, k * dt));
             }
-        lowpass(rows, widths, 1.0 / (m * dt), offset); // Hz per bin
+        compute_axis_dft_in_place(rows, 0, 1, false);
+        #pragma omp parallel for
+        for (int r = 0; r < stop - offset; ++r)
+            for (int j = 0; j < m; ++j)
+                rows[r][j] *= window[j];
+        compute_axis_dft_in_place(rows, 0, 1, true);
+
         #pragma omp parallel for
         for (int i = 0; i < out; ++i)
         {
@@ -271,89 +285,158 @@ CF_VEC_2D azimuth_time_ufr(
 
 
 D_VEC_1D get_effective_velocities(
-    const D_VEC_1D& position,
-    const double& velocity,
-    const D_VEC_1D& slant_ranges
-) {
-    int num_samples = slant_ranges.size();
+    const STATE_VECTORS& orbit, const STATE_VECTOR& state, double time,
+    const D_VEC_1D& slant_ranges)
+{
+    const auto& p = state.position;
+    const auto& v = state.velocity;
+    const double speed = std::hypot(v[0], v[1], v[2]);
+    const double radius = std::hypot(p[0], p[1], p[2]);
+    if (!(speed > 0 && radius > 0)) throw std::invalid_argument("Invalid zero-Doppler orbit geometry");
 
-    double lat = position[2] / position[0];
-    double earth_rad_num = std::pow(SEMI_MAJOR * SEMI_MAJOR * std::cos(lat), 2.0) + std::pow(SEMI_MINOR * SEMI_MINOR * std::sin(lat), 2.0);
-    double earth_rad_denom = std::pow(SEMI_MAJOR * std::cos(lat), 2.0) + std::pow(SEMI_MINOR * std::sin(lat), 2.0);
-    double earth_radius = std::sqrt(earth_rad_num / earth_rad_denom);
-    double sat_alt = std::sqrt(position[0]*position[0] + position[1]*position[1] + position[2]*position[2]);
-
-    D_VEC_1D effective_velocities(num_samples);
-
-    for (int j = 0; j < num_samples; j++)
+    // In the plane perpendicular to velocity, construct the nadir and right-look axes.
+    const double along = (p[0]*v[0] + p[1]*v[1] + p[2]*v[2]) / speed;
+    const double height = std::sqrt(radius*radius - along*along);
+    if (!(height > 0)) throw std::invalid_argument("Invalid zero-Doppler orbit geometry");
+    double down[3], right[3], look[3];
+    for (int i = 0; i < 3; ++i)
+        down[i] = (along*v[i]/speed - p[i]) / height;
+    for (int i = 0; i < 3; ++i)
     {
-        double slant_range = slant_ranges[j];
-        double numerator = earth_radius*earth_radius + sat_alt*sat_alt - slant_range*slant_range;
-        double denominator = 2 * earth_radius * sat_alt;
-        double beta = numerator / denominator;
-        double v_ground = earth_radius * velocity * beta / sat_alt;
-        double v_rel = sqrt(velocity * v_ground);
-
-        effective_velocities[j] = v_rel;
+        const int j = (i+1)%3, k = (i+2)%3;
+        right[i] = (down[j]*v[k] - down[k]*v[j]) / speed;
     }
 
-    return effective_velocities;
-}
+    // Velocity differences estimate Earth-fixed acceleration at interval
+    // midpoints. Interpolate between them to avoid steps across bursts.
+    double acceleration[3];
+    const auto& times = orbit.times;
+    if (times.size() < 2)
+    {
+        // Circular motion fallback for a single state vector.
+        for (int k = 0; k < 3; ++k)
+            acceleration[k] = -p[k] * speed * speed / (radius * radius);
+    }
+    else
+    {
+        auto midpoint = [&](size_t j) { return std::midpoint(times[j], times[j+1]); };
+        size_t j = 0;
+        while (j + 2 < times.size() && midpoint(j+1) < time) ++j;
+        const size_t next = std::min(j+1, times.size()-2);
+        const double weight = j == next ? 0.0 :
+            std::clamp((time-midpoint(j))/(midpoint(next)-midpoint(j)), 0.0, 1.0);
+        for (int k = 0; k < 3; ++k)
+        {
+            auto slope = [&](size_t index) {
+                const double dt = times[index+1] - times[index];
+                if (!(dt > 0)) throw std::invalid_argument("Orbit times must increase");
+                return (orbit.velocities[index+1][k] - orbit.velocities[index][k]) / dt;
+            };
+            acceleration[k] = std::lerp(slope(j), slope(next), weight);
+        }
+    }
 
+    D_VEC_1D result;
+    result.reserve(slant_ranges.size());
+    for (double range : slant_ranges)
+    {
+        // Iterate the geocentric radius at the footprint on the WGS84 ellipsoid.
+        double earth = radius / std::hypot(p[0]/SEMI_MAJOR, p[1]/SEMI_MAJOR, p[2]/SEMI_MINOR);
+        double vertical = 0;
+        for (int iter = 0; iter < 4; ++iter)
+        {
+            vertical = (radius*radius + range*range - earth*earth) / (2*height);
+            if (std::abs(vertical) > range) throw std::domain_error("Slant range misses WGS84 in the zero-Doppler plane");
+            const double across = std::sqrt(range*range - vertical*vertical);
+            for (int i = 0; i < 3; ++i)
+                look[i] = vertical*down[i] + across*right[i];
+            const double z = p[2] + look[2];
+            const double ratio = SEMI_MAJOR / SEMI_MINOR;
+            earth = std::sqrt(SEMI_MAJOR*SEMI_MAJOR - z*z*(ratio*ratio - 1));
+        }
+
+        // At zero Doppler, R * R'' = |v|^2 - (target - position) dot a.
+        double squared = speed * speed;
+        for (int k = 0; k < 3; ++k)
+            squared -= look[k] * acceleration[k];
+        if (!(squared > 0 && std::isfinite(squared)))
+            throw std::domain_error("Invalid effective velocity");
+        result.push_back(std::sqrt(squared));
+    }
+    return result;
+}
 
 D_VEC_1D apply_secondary_range_compression(
     CF_VEC_1D& range_line,
     const D_VEC_1D& effective_velocities,
     const D_VEC_1D& slant_ranges,
     const D_VEC_1D& range_freqs,
-    const D_VEC_1D& doppler_centroids,
-    const double& az_freq
+    double az_freq
 ) {
-    int num_samples = range_line.size();
-    D_VEC_1D rcmc_factors(num_samples);
+    const int n = range_line.size();
+    D_VEC_1D factors(n, 1.0);
+    if (az_freq == 0) return factors;
+    for (int j = 0; j < n; ++j)
+        factors[j] = std::sqrt(1 - std::pow(WAVELENGTH * az_freq / (2 * effective_velocities[j]), 2));
 
-    for (int j = 0; j < num_samples; j++)
-    {
-        double slant_range = slant_ranges[j];
-        double v_rel = effective_velocities[j];
-        double dc = doppler_centroids[j];
-
-        double rcmc_factor = sqrt(
-            1 - ((std::pow(WAVELENGTH, 2.0) * std::pow(az_freq + dc, 2.0)) / (4 * v_rel*v_rel))
-        );
-
-        rcmc_factors[j] = rcmc_factor;
-        if (az_freq + dc == 0.0) continue;
-
-        double src_fm_rate  = 2.0 * std::pow(v_rel, 2.0) * std::pow(CENTER_FREQ, 3.0) * std::pow(rcmc_factor, 2.0);
-               src_fm_rate /= (SPEED_OF_LIGHT * slant_range * std::pow(az_freq + dc, 2.0));
-
-        std::complex<double> src_filter = 
-            std::exp(-1.0 * I * PI * std::pow(range_freqs[j], 2.0) / src_fm_rate);
-
-        range_line[j] *= src_filter;
-    }
-
-    return rcmc_factors;
+    // A range FFT bin contains contributions from every range cell. Evaluate
+    // -pi/K_SRC at mid-swath; keep the full range-dependent D for migration.
+    const int ref = n / 2;
+    const double coefficient = -PI * SPEED_OF_LIGHT * slant_ranges[ref] * az_freq * az_freq /
+        (2 * std::pow(effective_velocities[ref], 2) * std::pow(CENTER_FREQ, 3) * std::pow(factors[ref], 3));
+    for (int j = 0; j < n; ++j)
+        range_line[j] *= std::polar(1.0, coefficient * range_freqs[j] * range_freqs[j]);
+    return factors;
 }
 
+namespace {
+constexpr int radius = 12;
+constexpr int phases = 1024;
+
+D_VEC_2D migration_kernel()
+{
+    auto sinc = [](double x) { return x == 0 ? 1.0 : std::sin(PI * x) / (PI * x); };
+    D_VEC_2D table(phases, D_VEC_1D(2 * radius));
+    for (int k = 0; k < phases; ++k)
+        for (int tap = 0; tap < 2 * radius; ++tap)
+        {
+            const double x = tap + 1 - radius - double(k) / phases;
+            table[k][tap] = sinc(x) * sinc(x / radius);
+        }
+    return table;
+}
+}
 
 void apply_range_cell_migration_correction(
     CF_VEC_1D& range_line,
     const D_VEC_1D& slant_ranges,
-    const D_VEC_1D& range_freqs,
+    double range_spacing,
     const D_VEC_1D& rcmc_factors
 ) {
-    int num_samples = range_line.size();
-
-    for (int j = 0; j < num_samples; j++)
+    // Pull the echo at R/D back to R. Samples beyond the recorded swath are zero.
+    static const auto kernel = migration_kernel();
+    const int n = range_line.size();
+    const auto input = range_line;
+    for (int j = 0; j < n; ++j)
     {
-        double slant_range = slant_ranges[j];
-        double range_shift = (slant_range / rcmc_factors[j]) - slant_range;
-
-        std::complex<double> rcmc_phase =
-            std::exp(-4.0 * I * PI * range_freqs[j] * range_shift / SPEED_OF_LIGHT);
-
-        range_line[j] *= rcmc_phase;
+        const double shift = slant_ranges[j] * (1 / rcmc_factors[j] - 1) / range_spacing;
+        if (!(shift >= 0 && shift < n - j + radius))
+        {
+            range_line[j] = {};
+            continue;
+        }
+        const long phase = std::lround(shift * phases);
+        const int center = j + phase / phases;
+        if (phase % phases == 0)
+        {
+            range_line[j] = center < n ? input[center] : cdouble{};
+            continue;
+        }
+        const int start = center + 1 - radius;
+        const auto& weights = kernel[phase % phases];
+        cdouble value{};
+        for (int tap = std::max(0, -start); tap < std::min(2 * radius, n - start); ++tap)
+            value += input[start + tap] * weights[tap];
+        range_line[j] = value;
     }
 }

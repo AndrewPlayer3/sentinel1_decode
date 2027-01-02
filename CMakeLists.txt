@@ -46,6 +46,7 @@ add_library(s1_common STATIC
     src/s1_decoder.cpp
     src/metadata.cpp
     src/doppler.cpp
+    src/calibration.cpp
 )
 
 target_compile_features(s1_common PUBLIC cxx_std_23)
@@ -69,3 +70,14 @@ foreach(target IN ITEMS s1_common s1_print s1_write)
 endforeach()
 
 install(TARGETS s1_print s1_write RUNTIME DESTINATION bin)
+
+include(CTest)
+if(BUILD_TESTING)
+    foreach(test_name IN ITEMS tops_window range_migration)
+        add_executable(test_${test_name} tests/test_${test_name}.cpp)
+        target_link_libraries(test_${test_name} PRIVATE s1_common)
+        target_include_directories(test_${test_name} PRIVATE src)
+        set_target_properties(test_${test_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+        add_test(NAME ${test_name} COMMAND test_${test_name})
+    endforeach()
+endif()

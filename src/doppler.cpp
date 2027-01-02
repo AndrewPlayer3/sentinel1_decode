@@ -1,223 +1,118 @@
 #include "doppler.h"
 
-
-D_VEC_1D get_wrapped_estimates(CF_VEC_2D& range_compressed, const double& prf)
+double steering_offset_hz(const PACKET_VEC_1D& packets, const PACKET_VEC_2D& bursts,
+                          double dc_rate, double prf)
 {
-    int num_az = range_compressed.size();
-    int num_rng = range_compressed[0].size();
+    // Match the received beam addresses to a complete sweep of this swath.
+    // The nominal sweep need not be symmetric about beam address 512.
+    const auto& reference = *std::max_element(bursts.begin(), bursts.end(),
+        [](const auto& a, const auto& b) { return a.size() < b.size(); });
+    if (reference.size() <= packets.size()) return 0;
 
-    CF_VEC_1D phase_difference_sum(num_rng);
+    const size_t missing = reference.size() - packets.size();
+    auto same_beam = [](const L0Packet& a, const L0Packet& b) {
+        return a.get_azimuth_beam_angle() == b.get_azimuth_beam_angle();
+    };
+    // A cut at either file boundary leaves a prefix or suffix of the sweep.
+    if (std::equal(packets.begin(), packets.end(), reference.begin(), same_beam))
+        return -dc_rate * missing / (2 * prf);
+    if (std::equal(packets.begin(), packets.end(), reference.begin() + missing, same_beam))
+        return dc_rate * missing / (2 * prf);
+    return 0; // Don't assume that internal packet loss is a boundary cut.
+}
 
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
-    {        
-        for (int az_line = 0; az_line < num_az - 1; az_line++)
+namespace {
+void unwrap(D_VEC_1D& hz, double prf)
+{
+    // Select the PRF branch nearest broadside for the circular mean. Keep
+    // each block on the nearest branch to this anchor, even across Nyquist.
+    cdouble mean{};
+    for (double f : hz) mean += std::polar(1., 2 * PI * f / prf);
+    const double anchor = std::arg(mean) * prf / (2 * PI);
+    for (double& f : hz) f = anchor + std::remainder(f - anchor, prf);
+}
+
+D_VEC_1D robust_fit(const D_VEC_1D& x, const D_VEC_1D& hz, D_VEC_1D& weights)
+{
+    // A zero-power burst has no measured centroid. Keep its confidence zero.
+    if (std::count_if(weights.begin(), weights.end(), [](double w){return w > 0;}) < 3)
+        return {0, 0, 0};
+    const auto base = weights;
+    auto fit = polyfit(x, hz, weights);
+    D_VEC_1D residual(x.size());
+    for (int pass = 0; pass < 5; ++pass)
+    {
+        for (size_t i = 0; i < x.size(); ++i)
+            residual[i] = std::abs(hz[i] - polyval(fit, x[i]));
+        auto sorted = residual;
+        auto mid = sorted.begin() + sorted.size()/2;
+        std::nth_element(sorted.begin(), mid, sorted.end());
+        // Huber weights with a 1 Hz floor on the clipping threshold.
+        const double limit = std::max(1., 2.5 * 1.4826 * *mid);
+        for (size_t i = 0; i < x.size(); ++i)
+            weights[i] = base[i] * limit / std::max(limit, residual[i]);
+        fit = polyfit(x, hz, weights);
+    }
+    return fit;
+}
+}
+
+D_VEC_1D get_doppler_centroid(
+    CF_VEC_2D& data, const double& dc_rate, double offset_hz,
+    L0Packet& packet, const int& num_rng_blocks, DopplerPolynomial* polynomial)
+{
+    const int rows = data.size(), cols = data.at(0).size();
+    const int blocks = std::min(cols, num_rng_blocks);
+    if (rows < 2 || blocks < 3) throw std::invalid_argument("Insufficient samples for Doppler fit");
+    const double pri = packet.get_pri() * 1e-6;
+    const double prf = 1 / pri;
+    const auto times = packet.get_slant_range_times(cols);
+    const double span = times.back() - times.front();
+
+    CF_VEC_1D lag(cols);
+    D_VEC_1D power(cols);
+    for (int i = 0; i < rows - 1; ++i)
+    {
+        // Difference of quadratic deramp phases at pulses i and i+1.
+        const double midpoint = (i + 1 - rows * 0.5) * pri;
+        const auto phase = std::polar(1., 2 * PI * pri * (dc_rate * midpoint + offset_hz));
+        for (int j = 0; j < cols; ++j)
         {
-            std::complex<double> current_sample = range_compressed[az_line][rng_line];
-            std::complex<double> next_sample    = range_compressed[az_line+1][rng_line];
-
-            phase_difference_sum[rng_line] += current_sample * std::conj(next_sample);
+            const auto a = data[i][j], b = data[i+1][j];
+            lag[j] += phase * b * std::conj(a);
+            power[j] += 0.5 * (std::norm(a) + std::norm(b));
         }
     }
 
-    std::cout << "Wrapped F_DC: " 
-              << phase_difference_sum.front() 
-              << ", " 
-              << phase_difference_sum.back() 
-              << std::endl;
-
-    D_VEC_1D wrapped_estimates(num_rng);
-
-    std::transform(
-        phase_difference_sum.begin(), phase_difference_sum.end(),
-            wrapped_estimates.begin(),
-                [prf] (const std::complex<double>& v) {
-                    return -prf * std::arg(v) / (2 * PI);
-                }
-    );
-
-    return wrapped_estimates;
-}
-
-
-D_VEC_1D get_unwrapped_estimates(
-    D_VEC_1D& fine_dc_estimates,
-    D_VEC_1D& offset_rng_times,
-    const double& prf,
-    const int& dense_grid_scalar = 8
-) {
-    int num_est = fine_dc_estimates.size();
-    float dt = offset_rng_times[1] - offset_rng_times[0];
-
-    D_VEC_1D unwrapped_estimates(num_est);
-    CF_VEC_1D F(num_est * dense_grid_scalar);
-    D_VEC_1D F_norm_squared(num_est * dense_grid_scalar);
-
-    std::transform(
-        fine_dc_estimates.begin(), fine_dc_estimates.end(),
-            F.begin(),
-                [prf] (const double& dc_est) {
-                    return std::floor(std::abs(std::exp(2.0 * I * PI * dc_est / prf)));
-                }
-    );
-
-    compute_1d_dft_in_place(F, 0, false);
-
-    std::transform(
-        F.begin(), F.end(),
-            F_norm_squared.begin(),
-                [] (std::complex<double>& n) {
-                    return std::abs(n) * std::abs(n);
-                }
-    );
-
-    D_VEC_1D::iterator max = std::max_element(F_norm_squared.begin(), F_norm_squared.end());
-    D_VEC_1D freqs = fftfreq(num_est * dense_grid_scalar, dt);
-
-    int max_index = std::distance(F_norm_squared.begin(), max);
-
-    double v = freqs[max_index];
-    double a = v / dt;
-    double b = std::arg(F[max_index]) / (2.0 * PI);
-
-    std::transform(
-        fine_dc_estimates.begin(), fine_dc_estimates.end(),
-            offset_rng_times.begin(), unwrapped_estimates.begin(),
-                [prf, a, b] (double& dc_est, double& time) {
-                    std::complex<double> res_phase_1 = std::exp(2.0 * I * PI * dc_est / prf);
-                    std::complex<double> res_phase_2 = std::exp(-1.0 * I * (a * time + b));
-                    double res = std::arg(res_phase_1 * res_phase_2) / (2.0 * PI);
-
-                    return (a * time + b + res) * prf;
-                }
-    );
-
-    return unwrapped_estimates;
-}
-
-
-CF_VEC_1D get_deramping_signal(
-    const int& num_az_samples,
-    const double& doppler_centroid_rate,
-    const double& burst_duration
-) {
-    const std::vector<double> times = linspace(0, burst_duration, num_az_samples);
-    CF_VEC_1D deramping_signal(num_az_samples);
-    for (int i = 0; i < num_az_samples; ++i)
+    D_VEC_1D x(blocks), hz(blocks), coherence(blocks), weights(blocks);
+    for (int k = 0; k < blocks; ++k)
     {
-        const double t = times[i] - (burst_duration / 2.0);
-        deramping_signal[i] = std::exp(I * PI * doppler_centroid_rate * t * t);
+        const int begin = k * cols / blocks, end = (k + 1) * cols / blocks;
+        x[k] = 0.5 * (begin + end - 1) / (cols - 1);
+        cdouble sum{};
+        // Normalize each range cell so one bright reflector cannot dominate.
+        for (int j = begin; j < end; ++j)
+            if (power[j] > 0) sum += lag[j] / power[j];
+        hz[k] = std::arg(sum) * prf / (2 * PI);
+        coherence[k] = std::min(1., std::abs(sum) / (end - begin));
+        weights[k] = coherence[k] * coherence[k];
     }
-    return deramping_signal;
-}
-
-
-CF_VEC_2D dce_preconditioning(
-    CF_VEC_2D& range_compressed,
-    const double& doppler_centroid_rate,
-    const double& burst_duration
-) {
-    int num_az = range_compressed.size();
-    int num_rng = range_compressed[0].size();
-
-    CF_VEC_1D deramping_signal = get_deramping_signal(num_az, doppler_centroid_rate, burst_duration);
-
-    CF_VEC_2D preconditioned = transpose(range_compressed);
-
-    for (int rng_line = 0; rng_line < num_rng; rng_line++)
-    {
-        std::transform(
-            deramping_signal.begin(), deramping_signal.end(),
-                preconditioned[rng_line].begin(), preconditioned[rng_line].begin(),
-                    [] (std::complex<double> deramp, std::complex<double> rc) {
-                        return rc * deramp;
-                    }
-        );
-    }
-
-    return transpose(preconditioned);
-}
-
-
-D_VEC_1D get_doppler_centroid(
-    CF_VEC_2D& range_compressed,
-    const double& doppler_centroid_rate,
-    const double& burst_duration,
-    L0Packet& first_packet,
-    const int& num_rng_blocks,
-    DopplerPolynomial* polynomial
-) {
-    int num_rng = range_compressed[0].size();
-    int rng_block_size = num_rng / num_rng_blocks;
-
-    D_VEC_1D  rng_times = first_packet.get_slant_range_times(num_rng_blocks);
-
-    double prf = 1.0 / (first_packet.get_pri() * 1e-6);
-    double initial_time = rng_times[0];
-
-    CF_VEC_2D precoditioned_burst = dce_preconditioning(range_compressed, doppler_centroid_rate, burst_duration);
-    D_VEC_1D  wrapped_estimates   = get_wrapped_estimates(precoditioned_burst, prf);
-    D_VEC_1D  fine_dc_estimates(num_rng_blocks);
-
-    for (int rng_block_index = 0; rng_block_index < num_rng_blocks; rng_block_index++)
-    {
-        int start_index = rng_block_index * rng_block_size;
-        int end_index   = start_index + rng_block_size < num_rng ?
-                            start_index + rng_block_size 
-                            :
-                            num_rng - 1;
-
-        D_VEC_1D rng_block(
-            wrapped_estimates.begin() + start_index,
-            wrapped_estimates.begin() + end_index
-        );
-
-        double dc_sum = std::accumulate(rng_block.begin(), rng_block.end(), 0.0);
-
-        fine_dc_estimates[rng_block_index] = dc_sum / (double(end_index) - double(start_index));
-    }
-
-    std::transform(
-        rng_times.begin(), rng_times.end(),
-            rng_times.begin(),
-                [initial_time] (const double& t) {
-                    return t - initial_time;
-                }
-    );
-
-    D_VEC_1D unwrapped_estimates = get_unwrapped_estimates(fine_dc_estimates, rng_times, prf, 8);
-    D_VEC_1D poly = polyfit(rng_times, unwrapped_estimates);
-
-    rng_times = first_packet.get_slant_range_times(num_rng);
-    double t0 = rng_times.front();
+    unwrap(hz, prf);
+    const auto fit = robust_fit(x, hz, weights);
     if (polynomial)
-        *polynomial = {{poly[0], poly[1], poly[2]}, t0, rng_times.back()};
+    {
+        *polynomial = {{fit[0], fit[1]/span, fit[2]/(span*span)}, times.front(), times.back(), offset_hz, {}};
+        for (int k = 0; k < blocks; ++k)
+            polynomial->estimates.push_back({times.front() + x[k]*span, hz[k], coherence[k],
+                                             hz[k] - polyval(fit, x[k]), weights[k]});
+    }
 
-    std::for_each(
-        rng_times.begin(), rng_times.end(),
-            [t0] (double& t) {
-                t -= t0;
-            }
-    );
-
-    unwrapped_estimates = D_VEC_1D(num_rng);
-
-    std::transform(
-        rng_times.begin(), rng_times.end(),
-            unwrapped_estimates.begin(),
-                [poly] (const double& t) {
-                    return (poly[0] + poly[1] * t + poly[2] * t * t); 
-                } 
-    );
-
-    std::cout << "Unwrapped F_DC: " 
-              << unwrapped_estimates.front() 
-              << ", " 
-              << unwrapped_estimates.back()
-              << std::endl;
-
-    return unwrapped_estimates;
+    D_VEC_1D result(cols);
+    for (int j = 0; j < cols; ++j)
+        result[j] = polyval(fit, double(j) / (cols - 1));
+    std::cout << "Unwrapped F_DC: " << result.front() << ", " << result.back() << std::endl;
+    return result;
 }
-
 
 double get_doppler_centroid_rate(PACKET_VEC_1D& burst_packets, const double& velocity)
 {

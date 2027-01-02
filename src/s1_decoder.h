@@ -9,11 +9,23 @@
 #include "state_vectors.h"
 #include "structs.h"
 #include "doppler.h"
+#include "calibration.h"
 
+
+struct ProcessingOptions
+{
+    // Generalized cosine windows. Alpha = 1 gives rectangular weighting.
+    double range_alpha = DEFAULT_RANGE_ALPHA;
+    double azimuth_alpha = DEFAULT_AZIMUTH_ALPHA;
+    double doppler_bandwidth_hz = 330;
+    bool compensate_instrument_delay = false;
+};
 
 class S1_Decoder {
 private:
 
+    ProcessingOptions _processing;
+    InstrumentCalibration _calibration;
     std::string _filename;
 
     enum class Level { Raw, Range, Doppler, Azimuth };
@@ -29,6 +41,7 @@ private:
         std::string polarization;
         std::optional<FocusedTimeGrid> focus;
         std::optional<DopplerPolynomial> doppler;
+        double azimuth_spacing_m = 0;
         double doppler_bandwidth_hz = 0;
         std::size_t input_rows = 0;
     };
@@ -36,7 +49,7 @@ private:
     std::string _swath;
     std::optional<Level> _level;
     std::vector<Grid> _grids;
-    void _record_grid(const L0Packet& packet, int index, std::size_t rows);
+    void _record_grid(const L0Packet& packet, int index, std::size_t rows, Level level);
     void _write_metadata(const std::string& filename, Level level) const;
     CF_VEC_2D _range_product(PACKET_VEC_1D& packets, int index, bool doppler);
 
@@ -72,7 +85,8 @@ public:
 
     S1_Decoder() {}
 
-    S1_Decoder(const std::string& filename) 
+    S1_Decoder(const std::string& filename, ProcessingOptions processing = {})
+        : _processing(processing)
     {
         _filename = filename;
         _set_packets();
@@ -85,6 +99,7 @@ public:
     }
 
     void _set_packets();
+    [[nodiscard]] const InstrumentCalibration& calibration() const { return _calibration; }
 
     // Indexed by original burst number, including when earlier bursts were skipped.
     [[nodiscard]] std::optional<DopplerPolynomial> get_doppler_polynomial(int burst) const;

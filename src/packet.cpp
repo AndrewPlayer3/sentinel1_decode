@@ -281,40 +281,34 @@ double L0Packet::get_range_sample_rate() const
 }
 
 
+double L0Packet::receive_start_time_s() const
+{
+    return (_secondary_header.at("rank") * get_pri() + get_swst()) * 1e-6
+           + DELTA_T_SUPPRESSED;
+}
+
+
 D_VEC_1D L0Packet::get_slant_ranges(int num_ranges) const
-{  
-    if (num_ranges <= 0) num_ranges = 2 * _num_quads;
-
-    double num_rng_samples = 2 * _num_quads;
-    double range_sample_rate = get_range_sample_rate() * 1e+6;
-    double start_time = get_swst() * 1e-6;
-    double pri = get_pri() * 1e-6;
-    double rank = _secondary_header.at("rank");
-
-    double delay_near = rank * pri + start_time + DELTA_T_SUPPRESSED;
-    double delay_far = delay_near + (num_rng_samples / range_sample_rate);
-
-    double min_slant_range = delay_near * SPEED_OF_LIGHT / 2;
-    double max_slant_range = delay_far * SPEED_OF_LIGHT / 2;
-
-    return linspace(min_slant_range, max_slant_range, num_ranges);
+{
+    auto ranges = get_slant_range_times(num_ranges);
+    for (double& value : ranges) value *= SPEED_OF_LIGHT / 2;
+    return ranges;
 }
 
 
 D_VEC_1D L0Packet::get_slant_range_times(int num_ranges) const
 {
-    if (num_ranges <= 0) num_ranges = 2 * _num_quads;
+    const int samples = 2 * _num_quads;
+    if (num_ranges <= 0) num_ranges = samples;
+    if (num_ranges == 0) return {};
 
-    double start_time = get_swst() * 1e-6;
-    double pri = get_pri() *1e-6;
-    double rank = _secondary_header.at("rank");
-    double range_sample_rate = get_range_sample_rate() * 1e+6;
-    double num_rng_samples = 2 * _num_quads;
-
-    double delay_near = rank * pri + start_time + DELTA_T_SUPPRESSED;
-    double delay_far = delay_near + (num_rng_samples / range_sample_rate);
-
-    return linspace(delay_near, delay_far, num_ranges);
+    // Centering the replica, FFT-shifting the correlation and removing
+    // symmetric padding puts a zero-lag pulse at ceil(chirp length / 2).
+    const int lag = (get_replica_chirp_length() + 1) / 2;
+    const double fs = get_range_sample_rate() * 1e6;
+    const double start = receive_start_time_s() - lag / fs;
+    if (num_ranges == 1) return {start};
+    return linspace(start, start + (samples - 1) / fs, num_ranges);
 }
 
 
@@ -342,13 +336,14 @@ D_VEC_1D L0Packet::get_timing_corrections() const
 }
 
 
-CF_VEC_1D L0Packet::get_replica_chirp() const
+CF_VEC_1D L0Packet::get_replica_chirp(double alpha) const
 {
     int num_range = 2 * _num_quads;
 
     double txpsf = get_start_frequency();
     double txprr = get_tx_ramp_rate() * (1000000 / 1e-6);
     double txpl  = get_pulse_length() * 1e-6;
+    const double fs = get_range_sample_rate() * 1e6;
 
     double phi_1 = txpsf;
     double phi_2 = txprr * 0.5;
@@ -356,17 +351,20 @@ CF_VEC_1D L0Packet::get_replica_chirp() const
     int range_dec   = _secondary_header.at("range_decimation");
     int num_samples = int(floor(RANGE_DECIMATION[range_dec] * txpl * 1e+6));
 
-    D_VEC_1D  time = linspace(-txpl/2, txpl/2, num_samples);
-
     int rep_len = num_range + 2 * num_samples;
     int min_index = int(floor((rep_len - num_samples)/2));
     int max_index = min_index + num_samples;
 
+    const double txpl_dec = (num_samples - 1) / fs;
+    D_VEC_1D times = linspace(-txpl_dec / 2, txpl_dec / 2, num_samples);
+
     CF_VEC_1D chirp(rep_len);
     for (int i = min_index; i < max_index; i++)
     {
-        double t  = time[i - min_index]; 
-        chirp[i] = double(1.0 / num_samples) * exp(I * 2.0 * PI * ((phi_1 * t) + phi_2 * (t * t))) * 0.5 * (1.0 - std::cos(2.0 * PI * (i - min_index) / (double(num_samples) - 1)));
+        double t = times[i - min_index];
+        const double window = alpha == 1 || num_samples == 1 ? 1.0 :
+            alpha - (1 - alpha) * std::cos(2 * PI * (i - min_index) / (num_samples - 1));
+        chirp[i] = double(1.0 / num_samples) * exp(I * 2.0 * PI * ((phi_1 * t) + phi_2 * (t * t))) * window;
     }
 
     return chirp;
@@ -407,10 +405,9 @@ void L0Packet::_decode()
 
     if (_data_format == 'A' || _data_format == 'B') 
     {
-        H_CODE IE;
-        H_CODE IO;
-        H_CODE QE;
-        H_CODE QO;
+        // Bypass decoding appends one code per quad. The default H_CODE
+        // already contains 128 entries for block-based BAQ decoding.
+        H_CODE IE(0), IO(0), QE(0), QO(0);
 
         _set_quad_types_a_and_b(IE, bit_index);
         _set_quad_types_a_and_b(IO, bit_index);
