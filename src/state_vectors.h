@@ -4,6 +4,7 @@
 #include <cmath>
 #include "packet.h"
 
+double parse_time_stamp(u_int64_t raw_time_stamp);
 SUBCOMM_DICTS build_data_word_dicts(PACKET_VEC_1D& packets);
 
 enum QUAT_ORDER {
@@ -66,7 +67,9 @@ struct STATE_VECTOR
 
     STATE_VECTOR(SUBCOMM_DICT_DOUBLE& subcomm_dict) 
     {
-        time = subcomm_dict.at("data_time_stamp");
+        // Position and velocity are tagged by POD, independently of attitude.
+        time = subcomm_dict.at("pod_data_stamp");
+        if (time == 0.0) time = subcomm_dict.at("data_time_stamp");
  
         position = {
             subcomm_dict.at("x_axis_position"),

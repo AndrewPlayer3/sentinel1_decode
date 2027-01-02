@@ -30,6 +30,11 @@ class InterferometryTests(unittest.TestCase):
                 z.writestr('pass.EOF',xml)
             o = precise(path,self.info,10)
             np.testing.assert_allclose(o(1),[7078137,0,82500])
+            eof = Path(tmp)/'pass.EOF'
+            eof.write_text(xml.replace('POEORB','RESORB'))
+            np.testing.assert_allclose(precise(eof,self.info,10,'RESORB')(1),o(1))
+            with self.assertRaisesRegex(ValueError,'POEORB'):
+                precise(eof,self.info,10,'POEORB')
             self.info['orbit']['gps_seconds'][-1] += 1
             with self.assertRaisesRegex(ValueError,'cover'):
                 precise(path,self.info,10)
@@ -46,6 +51,13 @@ class InterferometryTests(unittest.TestCase):
         np.testing.assert_allclose(z,np.exp(.4j),atol=1e-5)
         np.testing.assert_allclose(t[0],1.004)
         np.testing.assert_allclose(r[0],850.024)
+        t,r,z = interferogram(a,b,s,tracks,looks=(4,8))
+        self.assertEqual(z.shape,(12,12))
+        np.testing.assert_allclose([t[0],r[0]],[1.003,850.007])
+        np.testing.assert_allclose(z,np.exp(.4j),atol=1e-5)
+        for counts in [(0,1),(2,51),(1,-1)]:
+            with self.assertRaises(ValueError):
+                interferogram(a,b,s,tracks,looks=counts)
         b[:]=0
         self.assertTrue(np.isnan(interferogram(a,b,s,tracks)[2]).all())
 

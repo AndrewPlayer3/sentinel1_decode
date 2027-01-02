@@ -1,18 +1,11 @@
 #include "state_vectors.h"
 
 
-// Time in seconds since J2000 Epoch.
+// GPS seconds. The low 24 bits are a binary fraction.
 double parse_time_stamp(u_int64_t raw_time_stamp)
 {
-    unsigned int coarse_time = (raw_time_stamp >> 24) & 0xffffffff;
-    unsigned int raw_fine_time = raw_time_stamp & 0xffffff;
-    double fine_time = 0.0;
-    for (int i = 23; i >= 0; i--)
-    {
-        fine_time += (raw_fine_time >> i) * pow(2, i-24);
-        raw_fine_time &= 1 << 8;
-    }
-    return double(coarse_time) + fine_time;
+    return static_cast<double>((raw_time_stamp >> 24) & 0xffffffffULL)
+         + static_cast<double>(raw_time_stamp & 0xffffffULL) / 16777216.0;
 }
 
 
@@ -48,9 +41,7 @@ SUBCOMM_DICTS build_data_word_dicts(PACKET_VEC_1D& packets)
         }
         u_int64_t data_word = packet.secondary_header("sc_data_word");
         std::string key = SUB_COMM_KEY_POS[sc_data_word_index].first;
-        int offset = SUB_COMM_KEY_POS[sc_data_word_index].second;
-        u_int64_t mask = -1 << (offset * 16);
-        raw_subcomm_dict[key] = ((raw_subcomm_dict[key] << 16) & mask) | data_word;
+        raw_subcomm_dict[key] = (raw_subcomm_dict[key] << 16) | data_word;
     }
 
     return processed_subcomm_dicts;

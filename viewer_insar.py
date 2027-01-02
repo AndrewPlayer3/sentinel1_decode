@@ -24,8 +24,8 @@ def smooth(info, epoch):
     return CubicHermiteSpline(t, x+(o(t)-x).mean(axis=0), np.vander(u, degree+1) @ v)
 
 
-def precise(path, info, epoch):
-    """Read an Earth Explorer POEORB in GPS seconds relative to this acquisition."""
+def precise(path, info, epoch, expected=None):
+    """Read an Earth Explorer POEORB or RESORB in GPS seconds relative to this acquisition."""
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
             name, = [n for n in archive.namelist() if n.upper().endswith('.EOF')]
@@ -34,8 +34,11 @@ def precise(path, info, epoch):
         root = ET.parse(path).getroot()
     for el in root.iter():
         el.tag = el.tag.split('}')[-1]
-    if root.findtext('.//File_Type') != 'AUX_POEORB' or root.findtext('.//Ref_Frame') != 'EARTH_FIXED':
-        raise ValueError('Expected Earth-fixed AUX_POEORB data.')
+    kind = root.findtext('.//File_Type')
+    if expected and kind != 'AUX_'+expected:
+        raise ValueError(f'{Path(path).name} is not a {expected} file.')
+    if kind not in ('AUX_POEORB', 'AUX_RESORB') or root.findtext('.//Ref_Frame') != 'EARTH_FIXED':
+        raise ValueError('Expected Earth-fixed AUX_POEORB or AUX_RESORB data.')
     gps = datetime(1980, 1, 6)
     rows = []
     for osv in root.iter('OSV'):
@@ -52,8 +55,17 @@ def precise(path, info, epoch):
         raise ValueError(f'{Path(path).name} does not cover this acquisition.')
     data = data[(data[:,0] >= t[0]-60) & (data[:,0] <= t[-1]+60)]
     o = CubicHermiteSpline(data[:,0], data[:,1:4], data[:,4:], extrapolate=False)
-    if np.max(np.linalg.norm(o(t)-onboard(t), axis=1)) > 500:
-        raise ValueError('Precise orbit disagrees with onboard track. Check satellite and date.')
+    # Legacy sidecars can use truncated attitude time instead of POD time.
+    # Validate those positions at the next integer only if the entire track
+    # agrees there. Never shift the external ephemeris or radar grid.
+    err = np.linalg.norm(o(t)-onboard(t), axis=1)
+    if np.max(err) > 500 and np.all(np.mod(t+epoch,1)==.5):
+        err = np.linalg.norm(o(t+.5)-onboard(t), axis=1)
+        if np.max(err) < 20:
+            return o
+        raise ValueError('External orbit disagrees with half-second onboard timestamps.')
+    if not np.isfinite(err).all() or np.max(err) > 500:
+        raise ValueError('External orbit disagrees with onboard track. Check satellite and date.')
     return o
 
 
@@ -115,13 +127,13 @@ def open_dem(path):
     return lookup
 
 
-def orbits(paths, segments, files=None):
+def orbits(paths, segments, files=None, expected=None):
     import json
     info = [json.loads(Path(path).with_suffix('.json').read_text()) for path in paths]
     epochs = [segments[0].origin_ticks/65536]
     g = info[1]['segments'][0]
     epochs.append(g['first_packet_coarse_time']+g['first_packet_fine_time']/65536)
-    tracks = [precise(files[i],meta,epochs[i]) if files else smooth(meta,epochs[i])
+    tracks = [precise(files[i],meta,epochs[i],expected) if files else smooth(meta,epochs[i])
               for i,meta in enumerate(info)]
     return (*tracks, float(info[0]['radar_frequency_hz']))
 
@@ -135,17 +147,20 @@ def phase_grid(tracks, time, km, dem=None):
     return (d.reshape(t.shape)-r)*(4*np.pi*f/299792458)
 
 
-def interferogram(a,b,seg,tracks,dem=None,progress=lambda row: None):
-    """Remove predicted phase before pooling nonoverlapping 5 by 25 cells."""
-    ny,nx = seg.rows//5,seg.cols//25
+def interferogram(a,b,seg,tracks,dem=None,progress=lambda row: None,looks=(5,25)):
+    """Remove predicted phase before pooling complete azimuth × range cells."""
+    az,rg = looks
+    if not all(isinstance(n, (int,np.integer)) and n > 0 for n in looks):
+        raise ValueError('Look counts must be positive integers.')
+    ny,nx = seg.rows//az,seg.cols//rg
     if min(ny,nx)<2 or a.shape != b.shape or a.shape != (seg.rows,seg.cols):
-        raise ValueError('Expected matching registered burst grids of at least 10 × 50.')
-    rows = np.arange(ny*5)
-    cols = np.arange(nx*25)
-    time = seg.azimuth.start+seg.azimuth.step*rows
-    km = seg.slant.start+seg.slant.step*cols
-    ty = np.linspace(time[0],time[-1],ny if dem else 41)
-    rx = np.linspace(km[0],km[-1],nx if dem else 41)
+        raise ValueError(f'Expected matching registered burst grids of at least {2*az} × {2*rg}.')
+    time = seg.azimuth.start+seg.azimuth.step*np.arange(ny*az)
+    km = seg.slant.start+seg.slant.step*np.arange(nx*rg)
+    # Keep terrain sampling independent of extreme display reductions.
+    gy,gx = (max(2, len(time)//5),max(2,len(km)//25)) if dem else (41,41)
+    ty = np.linspace(time[0],time[-1],gy)
+    rx = np.linspace(km[0],km[-1],gx)
     phase = phase_grid(tracks,ty,rx,dem)
     invalid = ~np.isfinite(phase)
     if invalid.any():
@@ -155,15 +170,22 @@ def interferogram(a,b,seg,tracks,dem=None,progress=lambda row: None):
         phase = phase[tuple(distance_transform_edt(invalid,return_distances=False,return_indices=True))]
     spline = RectBivariateSpline(ty,rx,phase,kx=1,ky=1) if dem else RectBivariateSpline(ty,rx,phase)
     def pool(z):
-        return z.reshape(len(z)//5,5,nx,25).sum((1,3))
+        return z.reshape(len(z)//az,az,nx,rg).sum((1,3))
     out = np.empty((ny,nx),np.complex64)
-    for k in range(0,ny,8):
-        progress(5*k)
-        sl = np.s_[5*k:min(5*k+40,ny*5),:nx*25]
+    step = max(1,40//az)
+    for k in range(0,ny,step):
+        progress(az*k)
+        sl = np.s_[az*k:min(az*(k+step),ny*az),:nx*rg]
         x,y = a[sl].astype(complex),b[sl].astype(complex)
         norm = np.sqrt(pool(abs(x)**2)*pool(abs(y)**2))
         cross = pool(x*y.conj()*np.exp(-1j*spline(time[sl[0]],km)))
-        out[k:k+8] = cross/np.where(norm>0,norm,np.nan)
-    if dem:
-        out[invalid] = np.nan
-    return time[2::5],km[12::25],out
+        block = out[k:k+step]
+        block.fill(np.nan)
+        np.divide(cross,norm,out=block,where=norm>0)
+    t = time.reshape(ny,az).mean(axis=1)
+    r = km.reshape(nx,rg).mean(axis=1)
+    if invalid.any():
+        iy = np.rint((t-ty[0])/(ty[-1]-ty[0])*(gy-1)).astype(int)
+        ix = np.rint((r-rx[0])/(rx[-1]-rx[0])*(gx-1)).astype(int)
+        out[invalid[np.ix_(iy,ix)]] = np.nan
+    return t,r,out

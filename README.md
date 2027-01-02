@@ -203,13 +203,13 @@ Click either image for both row analyses or **Shift+click** for both column anal
 
 Open **Compare** with two registered repeat-pass IW CF32 files, then click **InSAR… → Generate maps**. Use the same swath and polarization and leave automatic registration enabled. Pan and zoom the linked phase and coherence plots together. The phase mask defaults to 0.30 and only changes the display.
 
-**Smoothed onboard** is the default. It fits cubic ECEF velocities, integrates them and anchors the result to the mean recorded position. This works offline. **Precise POEORB pair…** prompts for one Earth-fixed Sentinel-1 AUX_POEORB EOF or single-EOF ZIP per acquisition in A then B order. Check coverage and satellite at the [ESA orbit archive](https://step.esa.int/auxdata/orbits/Sentinel-1/POEORB/). The reader checks timestamps and track agreement. The orbit choice affects phase prediction on the same registered data. It leaves focusing, registration and ESD unchanged.
+**Smoothed onboard** is the default. It fits cubic ECEF velocities, integrates them and anchors the result to the mean recorded position. This works offline. Choose **Precise POEORB pair…** or **Restituted RESORB pair…** to supply Earth-fixed Sentinel-1 orbit files. Select one EOF or single-EOF ZIP per acquisition in A then B order. Both files must match the selected type. [ESA restituted orbits](https://step.esa.int/auxdata/orbits/Sentinel-1/RESORB/) can be used while precise orbits are pending. Check coverage and satellite at the [ESA orbit archive](https://step.esa.int/auxdata/orbits/Sentinel-1/POEORB/). The reader checks timestamps and track agreement. The orbit choice affects phase prediction on the same registered data. It leaves focusing, registration and ESD unchanged.
 
 The default removes the WGS84 ellipsoid contribution. **Local DEM…** requires an EPSG:4326 GeoTIFF containing heights above the WGS84 ellipsoid in meters, with coverage beyond the swath edges. **Download DEM…** uses [HyP3](https://github.com/ASFHyP3/hyp3-lib/blob/develop/src/hyp3lib/dem.py#L71) to prepare a buffered Copernicus GLO-30 GeoTIFF with geoid conversion. Reuse the saved TIFF offline. Install GDAL for local files and hyp3lib for downloads with `conda install -c conda-forge gdal` followed by `python -m pip install hyp3lib`. Downloads require internet access. Terrain intersection can fail in steep terrain. Invalid cells are masked.
 
-The viewer subtracts the predicted phase from A times conjugate B before averaging in disjoint 5-line by 25-sample cells. **Save NPZ…** exports the unmasked normalized complex cross-products by reference burst ID. For burst 0, use `np.angle(data["complex_coherence_0"])` for wrapped radians and `np.abs(data["complex_coherence_0"])` for coherence. Coordinates are `time_s_0` and `slant_km_0`. Overlap samples are retained per burst. The output remains in radar coordinates and can include atmospheric delay and residual orbit errors.
+The viewer subtracts the predicted phase from A times conjugate B before averaging in disjoint cells. Set **Azimuth looks** (default 5 lines) and **Range looks** (default 25 samples), then click **Generate maps**. Smaller cells preserve finer fringes. Larger cells suppress noise but can average across steep phase changes. At 1 × 1 the coherence magnitude is always one for nonzero samples. The viewer drops incomplete edge cells and reports cell centers. **Save NPZ…** exports the unmasked normalized complex cross-products by reference burst ID. The archive records `orbit_model`, `azimuth_looks` and `range_looks`. For burst 0, use `np.angle(data["complex_coherence_0"])` for wrapped radians and `np.abs(data["complex_coherence_0"])` for coherence. Coordinates are `time_s_0` and `slant_km_0`. Overlap samples are retained per burst. The output remains in radar coordinates and can include atmospheric delay and residual orbit errors.
 
-For a repeatable orbit comparison, run the following command with matching files. Omit `--dem` for ellipsoid-only flattening.
+For a repeatable orbit comparison, run the following command with matching files. Omit `--dem` for ellipsoid-only flattening. Replace `--poeorb` with `--resorb` to compare restituted orbits.
 
 ```sh
 python compare_orbits.py --poeorb A.EOF B.EOF --dem terrain.tif \
@@ -218,6 +218,18 @@ python compare_orbits.py --poeorb A.EOF B.EOF --dem terrain.tif \
 ```
 
 The CSV reports median coherence over common valid cells and the weighted circular mean phase difference (precise minus smooth) with its concentration for cells reaching 0.30 coherence in both results.
+
+#### SNAPHU displacement maps
+
+Install the [SNAPHU executable](https://web.stanford.edu/group/radar/softwareandlinks/sw/snaphu/) on the viewer's PATH. For example, use `brew install snaphu` on macOS. The wrapped maps remain available without SNAPHU.
+
+1. Generate registered repeat-pass maps with more than one look. The viewer joins bursts in radar coordinates, choosing the nearest cell and preferring the burst interior in overlaps. Gaps are masked.
+2. Set the coherence threshold and select **Unwrap with SNAPHU**. This runs deformation mode with the product of the two look counts as a nominal looks estimate. Correlated samples can reduce the effective number of independent looks. Changing the mask requires another run.
+3. Inspect **Components** and **Unwrapped phase**. Label zero is excluded from LOS. Different components may have unrelated integer-cycle offsets. A small mean seam step can hide localized errors, particularly near faults.
+4. **LOS displacement** shows meters relative to the median of the largest component. Click a reliable pixel in the left plot to set zero and display its component. Choose **Use component median** to restore the default. Positive is toward the satellite for A times conjugate B. The conversion is −λΔφ/(4π). This includes atmospheric and residual orbit contributions.
+5. **Save NPZ…** includes the wrapped bursts plus `mosaic_time_s`, `mosaic_slant_km`, `unwrapped_rad`, `component_id`, `los_toward_m`, `radar_frequency_hz`, `unwrap_threshold` and `reference_rc`. The reference is a zero-based mosaic row and column, or (−1, −1) for the default.
+
+When a single timing offset and range slope cannot describe the overlap phase, ESD tests a denser local fit using circular averaging. It tapers corrections near half-cycle ambiguity and suppresses unsupported regions. Alternating strips are reserved for checking the fit.
 
 #### Doppler centroid
 

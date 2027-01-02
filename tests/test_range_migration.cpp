@@ -10,6 +10,13 @@ void check(bool ok, const char* message)
 
 int main()
 {
+    auto telemetry = SUB_COMM_KEY_VAL_F;
+    telemetry["pod_data_stamp"] = 1245721813.0;
+    telemetry["data_time_stamp"] = parse_time_stamp((1245721812ULL << 24) | 0xe00000);
+    telemetry["q0_quaternion"] = 1;
+    check(telemetry["data_time_stamp"] == 1245721812.875, "GPS fractional timestamp");
+    check(STATE_VECTOR(telemetry).time == 1245721813.0, "Orbit must use POD time");
+
     // Equatorial zero-Doppler plane with X=0 and a northbound orbit.
     // The right-looking footprint is on the negative X side.
     STATE_VECTOR state;

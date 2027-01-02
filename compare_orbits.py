@@ -11,9 +11,9 @@ from viewer_insar import interferogram, open_dem, orbits
 from viewer_registration import register
 
 
-def compare(paths, files, dem):
+def compare(paths, files, dem, kind='POEORB'):
     grids = [read_grid(p) for p in paths]
-    models = [orbits(paths, grids[0][2], f) for f in (None, files)]
+    models = [orbits(paths, grids[0][2], f, kind) for f in (None, files)]
     aligned, segments, matches, rejected = register(
         paths[0], grids[0], paths[1], grids[1],
         lambda _, msg: print(msg, file=sys.stderr))
@@ -38,15 +38,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pair', nargs=2, type=Path, required=True, action='append',
                         metavar=('REFERENCE','SECONDARY'))
-    parser.add_argument('--poeorb', nargs=2, type=Path, required=True, metavar=('EOF_A','EOF_B'))
+    group = parser.add_mutually_exclusive_group(required=True)
+    for option in ('--poeorb','--resorb'):
+        group.add_argument(option, nargs=2, type=Path, metavar=('EOF_A','EOF_B'))
     parser.add_argument('--dem', type=Path)
     args = parser.parse_args()
     dem = open_dem(args.dem) if args.dem else None
+    model = "precise" if args.poeorb else "restituted"
     out = csv.writer(sys.stdout)
-    out.writerow(('swath','burst','valid','median_smooth','median_precise','phase_cells',
-                  'precise_minus_smooth_deg','phase_concentration'))
+    out.writerow(('swath','burst','valid','median_smooth','median_'+model,'phase_cells',
+                  model+'_minus_smooth_deg','phase_concentration'))
     for paths in args.pair:
-        out.writerows(compare(paths,args.poeorb,dem))
+        out.writerows(compare(paths,args.poeorb or args.resorb,dem,
+                              "POEORB" if args.poeorb else "RESORB"))
 
 
 if __name__ == '__main__':

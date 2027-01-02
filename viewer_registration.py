@@ -221,22 +221,30 @@ class Match:
     esd_end_s: float = 0.
     esd_report: str = ""
     azimuth_xy: float = 0.
+    azimuth_offsets: np.ndarray | None = None
 
     def coordinates(self, y, x):
         m = self.model
-        return (m[0,0]*y + m[1,0]*x + m[2,0] + self.azimuth_xy*y*x,
-                m[0,1]*y + m[1,1]*x + m[2,1])
+        row = m[0,0]*y + m[1,0]*x + m[2,0] + self.azimuth_xy*y*x
+        if self.azimuth_offsets is not None:
+            axis = np.arange(self.reference.cols)
+            first,last = (np.interp(x,axis,v) for v in self.azimuth_offsets)
+            row = row + first + (last-first)*y/(self.reference.rows-1)
+        return row, m[0,1]*y + m[1,1]*x + m[2,1]
 
     def native_box(self, region):
         rows, cols = region
         corners = [[r-self.reference.row, c-self.reference.col, 1]
                    for r in (rows.start, rows.stop-1) for c in (cols.start, cols.stop-1)]
+        if self.azimuth_offsets is not None:
+            corners = [[r-self.reference.row,c-self.reference.col,1]
+                       for r in (rows.start,rows.stop-1) for c in range(cols.start,cols.stop)]
         points = np.column_stack(self.coordinates(*np.asarray(corners).T[:2]))
         return tuple(slice(max(0, int(np.floor(a))), min(n, int(np.ceil(b))+1))
                      for a, b, n in zip(points.min(0), points.max(0), self.source.data.shape))
 
 
-def resample(b, model, lo, hi, output, progress, azimuth_xy=0.):
+def resample(b, model, lo, hi, output, progress, azimuth_xy=0., azimuth_offsets=None):
     """Interpolate complex pixels in range strips with a locally estimated azimuth carrier."""
     def strip(x):
         end = min(x+512, hi[1])
@@ -260,7 +268,10 @@ def resample(b, model, lo, hi, output, progress, azimuth_xy=0.):
         rows = np.arange(lo[0], hi[0])[:, None]
         cols = np.arange(x, end)
         y = model[2,0]+rows*model[0,0]+cols*model[1,0]
-        if azimuth_xy:
+        if azimuth_xy or azimuth_offsets is not None:
+            if azimuth_offsets is not None:
+                first,last = azimuth_offsets[:,x:end]
+                y += first+(last-first)*rows/(len(output)-1)
             y += azimuth_xy*rows*cols
             native_x = model[2,1]-start+rows*model[0,1]+cols*model[1,1]
             block = ndimage.map_coordinates(z, [y, native_x], order=3, mode="mirror")
@@ -355,6 +366,10 @@ def register(path, grid, other_path, other_grid, progress):
         seg, b, model = match.reference, match.source, match.model
         name = f"{seg.swath} burst {seg.index} ({i+1}/{len(fitted)})"
         lo, hi = overlap(a.data.shape, b.data.shape[:2], model)
+        if match.azimuth_offsets is not None:
+            margin = int(np.ceil(np.max(abs(match.azimuth_offsets))/model[0,0]))
+            lo[0] += margin
+            hi[0] -= margin
         if match.azimuth_xy:
             # Bound the bilinear row displacement over the entire rectangle.
             margin = int(np.ceil(abs(match.azimuth_xy)*seg.rows*seg.cols/model[0,0]))
@@ -362,7 +377,7 @@ def register(path, grid, other_path, other_grid, progress):
             hi[0] -= margin
         dest = aligned[seg.row:seg.row+seg.rows, seg.col:seg.col+seg.cols]
         resample(b, model, lo, hi, dest,
-                 lambda f: progress(start+(1-start)*(i+f)/len(fitted), "Resampling "+name), match.azimuth_xy)
+                 lambda f: progress(start+(1-start)*(i+f)/len(fitted), "Resampling "+name), match.azimuth_xy, match.azimuth_offsets)
         def shifted(axis, n):
             return replace(axis, start=axis.start+n*axis.step)
         common.append(replace(seg, row=seg.row+lo[0], col=seg.col+lo[1],

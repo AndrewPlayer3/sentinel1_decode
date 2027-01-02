@@ -110,7 +110,11 @@ class Timing:
     slope_s_km: float = 0.
     center_km: float = 0.
 
+    samples: tuple | None = None
+
     def at(self, r):
+        if self.samples is not None:
+            return np.interp(r, *self.samples)
         return self.delay_s + (r-self.center_km)*self.slope_s_km
 
 
@@ -166,6 +170,30 @@ class Overlap:
                 or np.max(abs(f*(dt+slope*x))) > .75):
             return Timing(dt)
         return Timing(dt, slope, center)
+
+    def local_profile(self):
+        """Resolve nonlinear timing only where neighboring training strips agree."""
+        use = ~self.validation
+        r, w, p, f = (v[use] for v in
+                      (self.range_km, self.strength, self.phase, self.separation_hz))
+        good = (w >= .12) & (f >= 100)
+        if good.sum() < 12 or np.ptp(r) <= 0:
+            raise ValueError("insufficient coherent local strips")
+        # Circular kernel regression. Suppress isolated samples and phase
+        # estimates near the half-cycle ambiguity rather than guessing a turn.
+        step = np.median(np.diff(r))
+        delta = (r[:, None]-r)/step
+        weights = np.exp(-.5*(delta/.85)**2)*w*good
+        z = weights @ np.exp(1j*p) / np.maximum(weights.sum(axis=1),1e-12)
+        supported = (abs(z) > .7) & (((abs(delta)<2.1) & good).sum(axis=1)>=3)
+        if supported.sum() < .65*len(r):
+            raise ValueError("inconsistent local overlap phase")
+        angle = np.angle(z)
+        taper = np.clip((np.pi-abs(angle))/(.18*np.pi),0,1)
+        dt = np.where(supported, angle*taper/(2*np.pi*np.maximum(f,100)),0.)
+        if np.median(abs(angle[supported])) > .9*np.pi:
+            raise ValueError("ambiguous local phase")
+        return Timing(float(np.median(dt)), samples=(r,dt))
 
     def summary(self, reference=None):
         ref = self if reference is None else reference
@@ -262,6 +290,11 @@ def adjust(match, start, end):
     axis = match.reference.slant
     dt = match.source.spacing[0]
     last = match.reference.rows-1
+    if start.samples is not None or end.samples is not None:
+        r = axis.start + axis.step*np.arange(match.reference.cols)
+        offsets = np.array([start.at(r), end.at(r)])/dt
+        return replace(match, azimuth_offsets=offsets, esd_start_s=start.delay_s,
+                       esd_end_s=end.delay_s)
     model[2,0] += start.at(axis.start)/dt
     model[0,0] += (end.at(axis.start)-start.at(axis.start))/(last*dt)
     model[1,0] += start.slope_s_km*axis.step/dt
@@ -280,9 +313,26 @@ def refine_overlaps(pairs, progress):
         progress(.5*(j-1)/max(1, len(pairs)-1), f"ESD overlap {a.number} → {b.number}")
         try:
             stats = measure_overlap(a, first, b, second)
-            edges[j] = stats.profile()
+            try:
+                timing = stats.profile()
+            except ValueError:
+                timing = None
+            train = ~stats.validation & (stats.strength >= .12)
+            if timing is not None:
+                predicted = 2*np.pi*stats.separation_hz*timing.at(stats.range_km)
+                error = np.angle(np.exp(1j*(stats.phase-predicted)))
+            if train.sum() >= 6 and (timing is None or np.mean(error[train]**2) > .25**2):
+                try:
+                    timing = measure_overlap(a,first,b,second,strips=100).local_profile()
+                except ValueError:
+                    if timing is None:
+                        raise
+            if timing is None:
+                raise ValueError("scattered or ambiguous overlap phase")
+            edges[j] = timing
             observations[j] = stats
-            notes[j] = f"ESD to next burst {edges[j].delay_s*1e6:+.2f} µs"
+            label = "local median " if timing.samples is not None else ""
+            notes[j] = f"ESD to next burst {label}{timing.delay_s*1e6:+.2f} µs"
         except ValueError as exc:
             notes[j] = f"ESD skipped ({exc})"
     result = []
