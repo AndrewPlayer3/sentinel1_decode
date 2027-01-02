@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <nlohmann/json.hpp>
 #include <fstream>
 #include "tiff.h"
 #include "tiffio.h"
@@ -7,6 +8,43 @@
 #include "image_write.h"
 #include "cli.h"
 #include "packet.h"
+
+
+// Measure drift relative to the first valid reconstructed replica. The
+// instrument model supplies the nominal gain in the processor's convention.
+static void calibration_power(const std::string& filename)
+{
+    auto packets = get_packets(filename, 0);
+    const auto cal = estimate_calibration(packets);
+    if (cal.sequences.size() < 2)
+        throw std::runtime_error("Need at least two complete IW VV calibration sequences");
+    nlohmann::json result;
+    result["source_file"] = std::filesystem::path(filename).filename().string();
+    result["method"] = cal.method;
+    const auto& first = cal.sequences.front().replica;
+    for (const auto& seq : cal.sequences)
+    {
+        std::complex<double> cross{};
+        for (size_t j = 0; j < first.size(); ++j)
+            cross += seq.replica.at(j) * std::conj(first[j]);
+        result["measurements"].push_back({seq.first_pri, std::abs(cross)});
+    }
+    for (const auto& swath : IW_SWATHS)
+    {
+        auto bursts = get_packets_in_bursts(packets, swath);
+        for (const auto& burst : bursts)
+        {
+            const auto& p = burst.at(burst.size()/2);
+            result["bursts"][swath].push_back({
+                {"pri", p.secondary_header("pri_count")},
+                {"rx_gain_db", p.get_rx_gain()},
+                {"chirp_length", p.get_replica_chirp_length()},
+                {"time", burst.front().secondary_header("coarse_time")}
+            });
+        }
+    }
+    std::cout << result.dump() << std::endl;
+}
 
 
 struct WriteOptions
@@ -66,6 +104,14 @@ static WriteOptions parse_write_options(int argc, char* argv[])
                 throw std::invalid_argument(key + " coefficient must be between 0.5 and 1");
             if (key == "--range-window") p.range_alpha = alpha;
             else p.azimuth_alpha = alpha;
+        }
+        else if (key == "--radiometric-profile")
+        {
+            if (eq == std::string::npos && ++i >= argc)
+                throw std::invalid_argument("Missing calibration profile");
+            p.radiometric_profile = eq == std::string::npos ? argv[i] : arg.substr(eq + 1);
+            if (p.radiometric_profile.empty())
+                throw std::invalid_argument("Empty calibration profile");
         }
         else if (key == "--doppler-bandwidth")
         {
@@ -324,6 +370,8 @@ void save_burst_as_cf32_command(char *argv[], const WriteOptions& options)
 
     std::transform(proc.begin(), proc.end(), proc.begin(), ::tolower);
 
+    if (!options.processing.radiometric_profile.empty() && proc != "azimuth_compressed")
+        throw std::invalid_argument("Radiometry requires azimuth_compressed data");
     S1_Decoder s1(in_path, options.processing);
     CF_VEC_2D data;
     MetadataWriter write_metadata;
@@ -372,6 +420,8 @@ void save_swath_as_cf32_command(char *argv[], const WriteOptions& options)
 
     std::transform(proc.begin(), proc.end(), proc.begin(), ::tolower);
 
+    if (!options.processing.radiometric_profile.empty() && proc != "azimuth_compressed")
+        throw std::invalid_argument("Radiometry requires azimuth_compressed data");
     S1_Decoder s1(in_path, options.processing);
     CF_VEC_2D data;
     MetadataWriter write_metadata;
@@ -446,6 +496,8 @@ try
         "save_swath_as_cf32 [swath] [processing_level] [in_path] [out_path]",
         "from_cf32 [swath] [burst_num] [raw_path] [cf32_path] [out_path]",
         "Scaling Options: [--norm_log|--norm|--mag|--real|--imag]",
+        "calibration_power [in_path] (write IW VV replica measurements to stdout)",
+        "Focused CF32: --radiometric-profile PROFILE.json (IW sigma0)",
         "Optional range correction: --compensate-instrument-delay (off by default)",
         "Range compression: --range-window ALPHA | --no-range-window",
         "Azimuth compression: --azimuth-window ALPHA | --no-azimuth-window",
@@ -463,8 +515,16 @@ try
     std::string command = std::string(argv[1]);
 
     const auto options = parse_write_options(argc, argv);
+    if (!options.processing.radiometric_profile.empty() &&
+        command != "save_burst_as_cf32" && command != "save_swath_as_cf32")
+        throw std::invalid_argument("Use --radiometric-profile with focused CF32 output");
 
-    if      (command == "burst")                         burst_command(&(argv[0]), options);
+    if (command == "calibration_power")
+    {
+        if (argc != 3) throw std::invalid_argument("Expected one Level-0 file");
+        calibration_power(argv[2]);
+    }
+    else if (command == "burst")                         burst_command(&(argv[0]), options);
     else if (command == "swath")                         swath_command(&(argv[0]), options);
     else if (command == "spectrogram")                   spectrogram_command(&(argv[0]), options);
     else if (command == "range_compressed_burst")        range_compressed_burst_command(&(argv[0]), options);

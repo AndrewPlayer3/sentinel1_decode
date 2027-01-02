@@ -70,6 +70,71 @@ Both IW and Stripmap use secondary range compression (SRC) at the center slant r
 
 Regenerate older azimuth-compressed products before comparing pixel positions. Earlier Stripmap processing cropped the range spectrum before the inverse FFT, changing the effective range scale.
 
+#### Independent radiometric calibration for IW VV
+
+Build `s1_write` and focus the Level-0 file as usual. Obtain the mission and date
+appropriate [AUX_CAL](https://sar-mpc.eu/adf/aux_cal/),
+[AUX_INS](https://sar-mpc.eu/adf/aux_ins/) and [AUX_PP1](https://sar-mpc.eu/adf/aux_pp1/)
+SAFE ZIPs. Use a single acquisition, with one uncalibrated CF32 and JSON sidecar
+per swath. The optional DEM should be an EPSG:4326 raster of WGS84 ellipsoidal
+heights in metres covering the scene. Omitting it uses the ellipsoid.
+
+```sh
+python l0_radiometry.py scene.dat cal.zip ins.zip pp1.zip independent.json \
+    focused/*IW*azimuth_compressed*.cf32 --dem dem.tif --apply-to calibrated
+```
+
+The script uses only the sidecars, the auxiliary files, terrain and the output of
+`bin/s1_write calibration_power scene.dat` for gain estimation. No GRD input is
+needed. Omit `--apply-to` to generate only the profile. The same JSON works with
+`s1_write --radiometric-profile` on the same raw acquisition, burst indices and
+processing settings. Use a fresh directory for calibrated copies.
+
+The Level-0 replica correlation magnitudes measure relative drift. The AUX_INS
+nominal PG model anchors the scale. The processor interpolates drift at burst
+centres, accounts for matched-filter and FFT gain, range spreading, the elevation
+pattern, TOPS azimuth bandwidth and steering, and applies a per-line element
+pattern correction. The resulting complex samples preserve phase and have
+estimated sigma nought power. The method assumes a constant nominal PG model
+and stable receiver settings. It does not implement full IPF replica reconstruction
+for absolute gain or thermal-noise subtraction. Validate new acquisitions and
+select the auxiliary validity dates manually.
+
+#### GRD reference transfer for IW
+
+Use a matching Sentinel-1 IW GRD high-resolution measurement TIFF, its product annotation
+XML and its calibration XML for the **same acquisition and polarization**. Start with
+uncalibrated, azimuth-compressed CF32 swaths and their JSON sidecars. The Python helper
+uses NumPy, SciPy and GDAL. This example assumes the original processing used a 0.75
+range window, a 0.80 azimuth window, 330 Hz bandwidth and no instrument delay correction.
+
+```sh
+python radiometry.py measurement/iw-vv.tiff annotation/iw-vv.xml \
+    annotation/calibration/calibration-iw-vv.xml profile.json \
+    focused/*IW*azimuth_compressed*.cf32 --apply-to calibrated
+
+# Alternatively, apply the saved profile as part of focusing.
+bin/s1_write save_swath_as_cf32 IW2 azimuth_compressed scene.dat iw2.cf32 \
+    --range-window 0.75 --radiometric-profile profile.json
+```
+
+Omit `--apply-to` to create just the profile. The processor also accepts the profile for
+`save_burst_as_cf32`. Without it the existing amplitude scale is unchanged. Use the original
+Level-0 basename and identical window, bandwidth and delay settings. The sidecar's
+`radiometry` object records the reference, profile and power convention. Calibrated
+linear sigma nought is `abs(z)**2`. For multilooking, average linear power before
+converting to dB. Geocode the calibrated copies as usual.
+
+This is empirical GRD reference transfer specific to the scene. The helper interpolates the
+GRD sigmaNought LUT, averages squared DN/LUT ratios, and matches cells by azimuth
+time and slant range. It estimates median power differences in 1 km slant-range bins
+on even-indexed bursts, smooths the gains and reports errors on odd-indexed bursts.
+It requires overlap with both groups and broad range coverage. Gains are constant
+beyond the outer fitted nodes, so partial echoes near the edges are less reliable.
+The processor multiplies complex samples by `10**(gain_db/20)`. The transfer does
+not remove thermal noise, correct local terrain illumination or provide independent
+instrument calibration. Refit after changing processing settings or amplitude scaling.
+
 #### CF32 metadata
 
 Both CF32 commands automatically write a JSON file with the same base name as the binary output. For example, if the output has 1,000 rows and 128 columns, the first command below produces `burst_1000_128.cf32` and `burst_1000_128.json`.
@@ -180,9 +245,17 @@ a focused CF32, select a burst, a swath or **All Swaths**, then click **Geocode*
 The selection controls coverage independently of the plot zoom. The source CF32
 and its metadata are unchanged.
 
-- **Focused map spacing** defaults to 90 m. Set a finer spacing in Processing
-  settings for smaller areas. Select fewer segments or increase spacing if the
-  map would exceed 30 million pixels.
+- **Focused map spacing** defaults to 90 m. At 10, 20 or 30 m the viewer prompts
+  for a tiled GeoTIFF and streams it to disk. Check **Export power + RTC GeoTIFF**
+  to use the same workflow at coarser spacings. The interactive map remains
+  limited to 30 million cells. The streamed export bypasses this limit.
+- The two bands are geocoded multilooked power and local projected-area terrain
+  corrected power in dB (sigma nought and local gamma nought for calibrated data).
+  Uncalibrated input remains on a relative scale. The local correction uses DEM
+  slopes and the zero-Doppler look and velocity vectors. It masks locally
+  back-facing and reversed slopes, without tracing distant shadows or resolving
+  multiple surfaces in layover. Spacings are nominal at scene centre on WGS84.
+  A 10 m grid still uses the available DEM and sensor resolution.
 - The viewer tries validated ESA POEORB, then RESORB, then smoothed Level-0
   state vectors. It displays the orbit source on the map. Older sidecars without
   orbit vectors need to be regenerated. For untagged Sentinel-1 sidecars with
@@ -195,7 +268,7 @@ and its metadata are unchanged.
 - **All layers GeoTIFF…** saves WGS84 longitude/latitude (EPSG:4326) bands for
   magnitude in dB, wrapped phase in radians and multilooked intensity in dB.
   The overview averages native power before mapping, using approximate map-sized
-  blocks. Values are uncalibrated and swath brightness can differ.
+  blocks. The input radiometric scale is preserved.
 - **Complex GeoTIFF…** writes complex float32 I/Q. Each geographic center maps
   to the nearest valid radar sample, preferring the range interior of overlapping
   swaths and the azimuth interior of overlapping bursts. Gaps are NaN. Map spacing

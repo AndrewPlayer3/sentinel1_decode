@@ -82,7 +82,7 @@ class GeographicGrid:
             tmp.replace(path)
 
 
-def geographic_axes(lon,lat,spacing,terrain):
+def geographic_axes(lon,lat,spacing,terrain,*,streaming=False):
     if not np.isfinite(lon).all() or not np.isfinite(lat).all():
         raise ValueError('Incomplete orbit or DEM coverage at image boundary.')
     if np.ptp(lon)>180 or np.max(abs(lat))>89:
@@ -93,7 +93,7 @@ def geographic_axes(lon,lat,spacing,terrain):
     pad = .04 if terrain else dy
     cols = np.arange(lon.min()-pad,lon.max()+pad+dx,dx)
     rows = np.arange(lat.max()+pad,lat.min()-pad-dy,-dy)
-    if len(cols)*len(rows)>30_000_000:
+    if not streaming and len(cols)*len(rows)>30_000_000:
         raise ValueError('Select a coarser map spacing to stay below 30 million cells.')
     return cols,rows
 

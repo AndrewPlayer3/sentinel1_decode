@@ -59,7 +59,7 @@ add_executable(s1_print src/print_main.cpp)
 target_link_libraries(s1_print PRIVATE s1_common)
 
 add_executable(s1_write src/image_write_main.cpp src/image_write.cpp)
-target_link_libraries(s1_write PRIVATE s1_common TIFF::TIFF)
+target_link_libraries(s1_write PRIVATE s1_common TIFF::TIFF nlohmann_json::nlohmann_json)
 
 foreach(target IN ITEMS s1_common s1_print s1_write)
     if(MSVC)

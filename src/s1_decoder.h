@@ -19,6 +19,7 @@ struct ProcessingOptions
     double azimuth_alpha = DEFAULT_AZIMUTH_ALPHA;
     double doppler_bandwidth_hz = 330;
     bool compensate_instrument_delay = false;
+    std::string radiometric_profile;
 };
 
 class S1_Decoder {
@@ -46,6 +47,8 @@ private:
         std::size_t input_rows = 0;
     };
 
+    std::string _radiometry;
+    void _apply_radiometry(CF_VEC_2D& data);
     std::string _swath;
     std::optional<Level> _level;
     std::vector<Grid> _grids;

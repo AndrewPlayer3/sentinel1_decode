@@ -427,7 +427,11 @@ class ProcessingSettings(QWidget):
         self.map_spacing.setRange(5,2000)
         self.map_spacing.setSuffix(" m")
         self.map_spacing.setValue(90)
+        self.map_spacing.setSingleStep(10)
         mapping.addWidget(self.map_spacing)
+        self.terrain_export = QCheckBox("Export power + RTC GeoTIFF")
+        self.terrain_export.setToolTip("Stream a two-band map to disk. Automatic at 30 m and finer.")
+        mapping.addWidget(self.terrain_export)
         mapping.addStretch()
 
     def reset(self):
@@ -437,6 +441,7 @@ class ProcessingSettings(QWidget):
         self.bandwidth.setValue(330)
         self.compensate_delay.setChecked(False)
         self.auto_geocode.setChecked(False)
+        self.terrain_export.setChecked(False)
         self.map_spacing.setValue(90)
 
     def arguments(self, level, swath):
@@ -1375,12 +1380,28 @@ class CF32Viewer(QMainWindow):
         paths = {s.swath:Path(arrays[s.swath].filename) for s in segments}
         cache = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation))/'sentinel1_decode'
         spacing = self.settings.map_spacing.value()
+        output = None
+        if spacing <= 30 or self.settings.terrain_export.isChecked():
+            source = next(iter(paths.values()))
+            name, _ = QFileDialog.getSaveFileName(
+                self, "Export geocoded power and local RTC",
+                str(source.with_name(f"{source.stem}_rtc_{spacing}m.tif")), "GeoTIFF (*.tif)")
+            if not name:
+                return
+            output = Path(name)
+            if output.suffix.lower() not in (".tif",".tiff"):
+                QMessageBox.warning(self,"Terrain export","Select a .tif or .tiff destination.")
+                return
         bar = QProgressDialog("Preparing focused map…","Cancel",0,0,self)
         bar.setWindowModality(Qt.WindowModal)
         bar.show()
         try:
-            geo,z,intensity,metadata = background(bar,lambda report: focused_map(
-                paths,origin,segments,arrays,spacing,cache,report))
+            result = background(bar,lambda report: focused_map(
+                paths,origin,segments,arrays,spacing,cache,report,output))
+            if output is not None:
+                self.statusBar().showMessage(f"Saved geocoded power and RTC to {output}",15000)
+                return
+            geo,z,intensity,metadata = result
             layers = {MODES[0]:display_array(z,MODES[0]),MODES[2]:display_array(z,MODES[2]),
                       'Multilook intensity (dB)':intensity}
             panel = GeographicPanel(self,geo,layers,metadata,focused=z)

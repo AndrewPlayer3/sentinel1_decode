@@ -58,6 +58,7 @@ void S1_Decoder::_validate_request(const std::string& swath, const int& burst)
     _grids.clear();
     _level.reset();
     _swath = swath;
+    _radiometry.clear();
     try
     {
         _swath_counts.at(swath);
@@ -787,5 +788,7 @@ CF_VEC_2D S1_Decoder::_azimuth_compress(PACKET_VEC_1D& packets, int index, const
         _grids.back().input_rows = packets.size();
         _grids.back().doppler_bandwidth_hz = doppler_bandwidth;
     }
+    if (!_processing.radiometric_profile.empty())
+        _apply_radiometry(radar_data);
     return radar_data;
 }

@@ -85,6 +85,8 @@ void S1_Decoder::_write_metadata(const std::string& filename, Level level) const
             {"velocity_m_s", _state_vectors.velocities}
         };
     }
+    if (level == Level::Azimuth && !_radiometry.empty())
+        info["radiometry"] = json::parse(_radiometry);
     const auto& cal = calibration();
     auto& summary = info["instrument_calibration"];
     summary = {
@@ -193,4 +195,57 @@ void S1_Decoder::_write_metadata(const std::string& filename, Level level) const
     file << contents << '\n';
     file.close();
     if (!file) throw std::runtime_error("Failed to write metadata to " + filename);
+}
+
+// Freeze the selected profile for the whole swath, including its provenance.
+void S1_Decoder::_apply_radiometry(CF_VEC_2D& data)
+{
+    using nlohmann::json;
+    const auto& g = _grids.back();
+    if (_radiometry.empty())
+    {
+        std::ifstream in(_processing.radiometric_profile);
+        if (!in) throw std::runtime_error("Cannot read " + _processing.radiometric_profile);
+        const auto doc = json::parse(in);
+        if ((doc.at("method") != "grd_sigma0_v1" && doc.at("method") != "l0_iw_sigma0_v1") || !doc.at("swaths").contains(_swath))
+            throw std::invalid_argument("Expected IW sigma0 profile for " + _swath);
+        _radiometry = json{{"method", doc.at("method")}, {"power", "sigma0"},
+                           {"reference", doc.at("reference")},
+                           {"profile", doc.at("swaths").at(_swath)}}.dump();
+    }
+    const auto p = json::parse(_radiometry).at("profile");
+    if (!g.focus || p.at("source_file") != std::filesystem::path(_filename).filename().string()
+        || p.at("polarization") != g.polarization || p.at("range_alpha") != _processing.range_alpha
+        || p.at("azimuth_alpha") != _processing.azimuth_alpha
+        || p.at("bandwidth_hz") != g.doppler_bandwidth_hz
+        || p.at("delay") != _processing.compensate_instrument_delay)
+        throw std::invalid_argument("Radiometric profile does not match acquisition or processing settings");
+
+    const auto& curve = p.contains("bursts") ? p.at("bursts").at(std::to_string(g.source_index)) : p;
+    const auto x = curve.at("range_m").get<std::vector<double>>();
+    const auto db = curve.at("gain_db").get<std::vector<double>>();
+    if (x.size() < 2 || x.size() != db.size() || !std::is_sorted(x.begin(), x.end())
+        || std::adjacent_find(x.begin(), x.end()) != x.end())
+        throw std::invalid_argument("Invalid radiometric range grid");
+    std::vector<double> gains(g.cols);
+    size_t j = 1;
+    for (size_t i = 0; i < g.cols; ++i)
+    {
+        const double r = g.first_range_m + i * SPEED_OF_LIGHT / (2 * g.range_rate_hz);
+        while (j + 1 < x.size() && r > x[j]) ++j;
+        const double t = std::clamp((r - x[j-1]) / (x[j] - x[j-1]), 0., 1.);
+        gains[i] = std::pow(10., std::lerp(db[j-1], db[j], t) / 20.);
+        if (!std::isfinite(gains[i]) || gains[i] <= 0)
+            throw std::invalid_argument("Invalid radiometric amplitude gain");
+    }
+    const auto rows = curve.value("row_db", std::vector<double>(data.size(), 0.));
+    if (rows.size() != data.size()) throw std::invalid_argument("Radiometric burst length mismatch");
+    for (size_t j = 0; j < data.size(); ++j)
+    {
+        const double factor = std::pow(10., rows[j] / 20.);
+        if (!std::isfinite(factor) || factor <= 0)
+            throw std::invalid_argument("Invalid azimuth amplitude gain");
+        for (size_t i = 0; i < data[j].size(); ++i)
+            data[j][i] *= gains.at(i) * factor;
+    }
 }
