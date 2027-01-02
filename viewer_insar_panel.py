@@ -1,6 +1,5 @@
 """InSAR controls and linked radar-grid displays for registered repeat passes."""
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 from pathlib import Path
 from queue import SimpleQueue
 from threading import Event
@@ -13,7 +12,7 @@ import pyqtgraph as pg
 from viewer_downloads import bounds, orbit_pair, weather_pair
 from viewer_era5 import correction, corrected_los
 from viewer_unwrap import mosaic, unwrap, displacement
-from viewer_insar import download_dem, open_dem, orbits, interferogram
+from viewer_insar import cached_dem_path, download_dem, open_dem, orbits, interferogram
 
 
 def background(bar, task):
@@ -104,6 +103,10 @@ class InSARPanel(QWidget):
         pooling.addWidget(self.geocode)
         actions = QHBoxLayout()
         layout.addLayout(actions)
+        self.workers = QSpinBox()
+        self.workers.setRange(0,32)
+        self.workers.setSpecialValueText('Auto')
+        self.workers.setToolTip('Maximum SNAPHU processes. Auto uses up to 8. Set 1 for a single tile.')
         self.solve = QPushButton('Unwrap with SNAPHU')
         self.solve.setEnabled(False)
         self.solve.clicked.connect(self.run_snaphu)
@@ -119,7 +122,7 @@ class InSARPanel(QWidget):
         self.reset_ref.setEnabled(False)
         self.reset_ref.clicked.connect(self.reset_reference)
         self.readout = QLabel()
-        for widget in (self.solve,self.weather,self.layer,self.reset_ref,self.readout):
+        for widget in (self.solve,QLabel("Workers"),self.workers,self.weather,self.layer,self.reset_ref,self.readout):
             actions.addWidget(widget)
         actions.addStretch()
         self.solution = None
@@ -189,9 +192,7 @@ class InSARPanel(QWidget):
                 files,kind = background(bar,lambda report: orbit_pair(c.paths,self.cache,report))
             tracks = orbits(c.paths,segments,files,kind)
             if terrain==3:
-                self.cache.mkdir(parents=True,exist_ok=True)
-                key = hashlib.sha256(repr((c.paths[0],segments,kind)).encode()).hexdigest()[:24]
-                name = str(self.cache/f'dem_{key}.tif')
+                name = str(cached_dem_path(self.cache,c.paths[0],segments,kind))
             if terrain==2 or (terrain==3 and not Path(name).exists()):
                 bar.setLabelText('Downloading Copernicus DEM and converting heights…')
                 update(0)
@@ -264,6 +265,8 @@ class InSARPanel(QWidget):
                 layers['LOS ERA5 corrected (m)'] = corrected_los(
                     layers['LOS toward satellite (m)'],self.era5,self.reference)
             gnss = (tuple(self.comparison.paths),self.primary,float(t.mean()),self.cache)
+            if self.era5 is not None:
+                gnss += ((t,r,self.dem_path,self.reference),)
             GeographicPanel(self,grid,layers,metadata,gnss).show()
         except InterruptedError:
             pass
@@ -285,7 +288,8 @@ class InSARPanel(QWidget):
             check()
             t,r,z = mosaic(self.results)
             threshold = self.threshold.value()
-            phase,labels = unwrap(z,self.looks,threshold,check)
+            phase,labels = unwrap(z,self.looks,threshold,check,
+                                  workers=self.workers.value() or None,status=bar.setLabelText)
             self.weather.setEnabled(bool(self.dem_path))
             self.solution = t,r,phase,labels
             self.solve_threshold = threshold

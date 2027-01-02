@@ -1,5 +1,7 @@
 """SNAPHU deformation unwrapping on one common repeat-pass radar grid."""
 from pathlib import Path
+import os
+import signal
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -40,7 +42,51 @@ def mosaic(results):
     return t,r,z
 
 
-def unwrap(z, looks, threshold, progress=lambda: None):
+def tile_grid(shape, workers=None):
+    """Favor square tiles with at least 384 native cells on each split axis."""
+    cpus = os.cpu_count() or 1
+    limit = min(cpus,8 if workers is None else workers)
+    rows,cols = shape
+    if min(shape)<384 or rows*cols<512*512:
+        return 1,1
+    ny = nx = 1
+    while 2*ny*nx <= limit:
+        if rows/ny > cols/nx:
+            if rows//(2*ny)<384:
+                break
+            ny *= 2
+        elif cols//(2*nx)>=384:
+            nx *= 2
+        else:
+            break
+    return ny,nx
+
+
+def _run(cmd,path,progress):
+    with (path/'log').open('w') as log:
+        with subprocess.Popen(cmd,cwd=path,stdout=log,stderr=log,
+                              start_new_session=os.name=='posix') as proc:
+            try:
+                while proc.poll() is None:
+                    progress()
+                    try:
+                        proc.wait(timeout=.2)
+                    except subprocess.TimeoutExpired:
+                        pass
+            finally:
+                if proc.poll() is None:
+                    if os.name=='posix':
+                        try:
+                            os.killpg(proc.pid,signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        proc.kill()
+    if proc.returncode:
+        raise RuntimeError((path/'log').read_text(errors='replace')[-1200:])
+
+
+def unwrap(z, looks, threshold, progress=lambda: None, workers=None, status=lambda text: None):
     """Return unwrapped radians and SNAPHU reliable component IDs."""
     exe = shutil.which('snaphu')
     if not exe:
@@ -59,22 +105,30 @@ def unwrap(z, looks, threshold, progress=lambda: None):
                   'OUTFILEFORMAT FLOAT_DATA',
                   'MINCONNCOMPFRAC 0.001',f'NCORRLOOKS {int(np.prod(looks))}']
         (path/'config').write_text('\n'.join(config)+'\n')
-        cmd = [exe,'-d','-f','config','-c','corr','-M','mask','-g','labels',
-               '-o','phase','igram',str(z.shape[1])]
-        with (path/'log').open('w') as log:
-            with subprocess.Popen(cmd,cwd=folder,stdout=log,stderr=log) as proc:
-                try:
-                    while proc.poll() is None:
-                        progress()
-                        try:
-                            proc.wait(timeout=.2)
-                        except subprocess.TimeoutExpired:
-                            pass
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-        if proc.returncode:
-            raise RuntimeError((path/'log').read_text(errors='replace')[-1200:])
+        base = [exe,'-d','-f','config','-c','corr','-M','mask']
+        image = ['-o','phase','igram',str(z.shape[1])]
+        ny,nx = tile_grid(z.shape,workers)
+        parallel = ny*nx>1
+        if parallel:
+            status(f'SNAPHU • {ny} × {nx} tiles • {ny*nx} workers')
+            tiles = ['--tile',str(ny),str(nx),'128' if ny>1 else '0',
+                     '128' if nx>1 else '0','--nproc',str(ny*nx)]
+            try:
+                _run(base+tiles+image,path,progress)
+                # Per-tile component IDs split coherent regions at tile edges.
+                # Recompute reliability once on the entire assembled phase.
+                status('SNAPHU • rebuilding connected components…')
+                config[0] = 'INFILEFORMAT FLOAT_DATA'
+                config.append('UNWRAPPEDINFILEFORMAT FLOAT_DATA')
+                (path/'config').write_text('\n'.join(config)+'\n')
+                _run(base+['-G','labels','phase',str(z.shape[1])],path,progress)
+            except RuntimeError:
+                status('SNAPHU • tile processing failed, retrying serially…')
+                parallel = False
+        if not parallel:
+            config[0] = 'INFILEFORMAT COMPLEX_DATA'
+            (path/'config').write_text('\n'.join(config)+'\n')
+            _run(base+['-g','labels']+image,path,progress)
         phase = np.fromfile(path/'phase','f4').reshape(z.shape)
         labels = np.fromfile(path/'labels','u1').reshape(z.shape)
     labels[~valid] = 0

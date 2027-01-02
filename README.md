@@ -172,6 +172,36 @@ While processing, the status bar shows the current swath and one-based IW burst 
 
 Open **Processing settings** before starting a job. Each checkbox enables its window and the adjacent field sets its coefficient. **Defaults** enables both windows and restores 0.65 in range, 0.80 in azimuth and 330 Hz. Settings stay in effect for the current viewer session, including all three jobs in **All Swaths**. Raw output ignores these settings. Range compression uses only the range window, and Doppler bandwidth applies only to focused IW products. Choose **Overwrite** to apply changes to an existing output.
 
+#### Geocoding a focused image
+
+Enable **Processing settings → Geocode after focusing** before **Azimuth Compress**
+to open a north-up map as soon as the focused output loads. Alternatively, open
+a focused CF32, select a burst, a swath or **All Swaths**, then click **Geocode**.
+The selection controls coverage independently of the plot zoom. The source CF32
+and its metadata are unchanged.
+
+- **Focused map spacing** defaults to 90 m. Set a finer spacing in Processing
+  settings for smaller areas. Select fewer segments or increase spacing if the
+  map would exceed 30 million pixels.
+- The viewer tries validated ESA POEORB, then RESORB, then smoothed Level-0
+  state vectors. It displays the orbit source on the map. Older sidecars without
+  orbit vectors need to be regenerated. For untagged Sentinel-1 sidecars with
+  uniform half-second timestamps at one-second cadence, the focused fallback
+  applies the legacy +0.5 s POD timing correction and labels it in the window.
+- The viewer downloads and caches a buffered Copernicus GLO-30 DEM converted to
+  ellipsoidal heights, using the same dependencies as automatic InSAR downloads
+  (`requests`, GDAL and `hyp3lib`). A DEM is required. Polar and antimeridian
+  crossings are unsupported.
+- **All layers GeoTIFF…** saves WGS84 longitude/latitude (EPSG:4326) bands for
+  magnitude in dB, wrapped phase in radians and multilooked intensity in dB.
+  The overview averages native power before mapping, using approximate map-sized
+  blocks. Values are uncalibrated and swath brightness can differ.
+- **Complex GeoTIFF…** writes complex float32 I/Q. Each geographic center maps
+  to the nearest valid radar sample, preferring the range interior of overlapping
+  swaths and the azimuth interior of overlapping bursts. Gaps are NaN. Map spacing
+  controls sampling, so a coarse export omits native samples. Keep the original
+  CF32 for interferometry.
+
 #### Comparing files
 
 Choose **Compare** and select either two CF32 files or one focused CF32 and one Sentinel-1 IW SLC measurement TIFF. Each CF32 needs its JSON. For a production comparison, choose the matching swath and polarization in `*.SAFE/measurement/`, for example `s1a-iw2-slc-vv-….tiff`. Keep the original XML under `*.SAFE/annotation/` or beside the TIFF with the same stem. The CF32 is always reference A when comparing with a TIFF. Use the measurement TIFF, not a rendered export or a GRD.
@@ -224,6 +254,13 @@ The CSV reports median coherence over common valid cells and the weighted circul
 #### SNAPHU displacement maps
 
 Install the [SNAPHU executable](https://web.stanford.edu/group/radar/softwareandlinks/sw/snaphu/) on the viewer's PATH. For example, use `brew install snaphu` on macOS. The wrapped maps remain available without SNAPHU.
+
+**Workers** defaults to **Auto**. Large grids use up to eight SNAPHU processes on
+overlapping tiles. The viewer rebuilds connected components across the assembled
+phase and retries serially if the tiled command fails. Small grids stay serial.
+Set **Workers** to **1** for single-tile processing, especially when checking
+possible cycle slips near seams or low-coherence regions. Parallel and serial
+solutions may differ. The setting also applies to automatic ERA5 unwrapping.
 
 1. Generate registered repeat-pass maps with more than one look. The viewer joins bursts in radar coordinates, choosing the nearest cell and preferring the burst interior in overlaps. Gaps are masked.
 2. Set the coherence threshold and select **Unwrap with SNAPHU**. This runs deformation mode with the product of the two look counts as a nominal looks estimate. Correlated samples can reduce the effective number of independent looks. Changing the mask requires another run.
@@ -292,6 +329,30 @@ source URLs, sampling settings, time windows, east/north/up changes and LOS resu
 - Daily GNSS medians can include motion outside the radar acquisition interval. Local deformation,
   station changes and low coherence can also affect residuals. Credit NGL and the original
   station data providers when using the measurements.
+
+#### Optional combined ERA5 and GNSS delay correction
+
+1. Apply ERA5 and open **Geocode… → GNSS validation → Fetch visible stations**.
+2. Assign **Fit** to at least three receivers with good spatial coverage. Keep separate
+   **Reference** stations for datum alignment and **Test** stations for scoring.
+3. Click **Apply ERA5 + GNSS**. The viewer downloads five-minute NGL IGS20
+   troposphere solutions for Fit sites, caches the daily records and opens the combined
+   LOS layer. Each receiver needs bracketing measurements at both acquisition times.
+4. Compare **ERA5** and **Both** in the table. Hover over a marker for its distance
+   from the nearest usable fit station. Triangles show the selected fit sites.
+   **Save CSV…** includes the fitted zenith residuals and **Export all bands as GeoTIFF…**
+   includes the slant adjustment and combined LOS. The correction belongs to this map
+   window. The original radar NPZ stays unchanged.
+
+For each fit station the viewer subtracts the ERA5 zenith delay change at station
+height from the observed zenith total delay change (B minus A). A Gaussian kernel
+with 25 km length scale and 0.25 diagonal regularization interpolates the residuals.
+The adjustment tends to zero far from receivers. The viewer projects the adjustment
+along the local radar look direction and restores the selected LOS datum. Fit sites
+are excluded from datum alignment and RMSE. Changing fit membership or fetching
+stations again clears the combined result. Nearby weather can vary faster than the
+station spacing allows the model to resolve. Check independent test sites before
+adopting the combined layer.
 
 #### Doppler centroid
 

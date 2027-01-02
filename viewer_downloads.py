@@ -37,7 +37,40 @@ def candidates(index, satellite, kind, stamp):
 
 
 def orbit_pair(paths, cache, report):
-    """Prefer a matched POEORB pair. Validate each candidate against onboard OSVs."""
+    if len(paths)!=2:
+        raise ValueError('Expected two acquisition paths.')
+    return _orbit_files(paths,cache,report)
+
+
+def focused_orbit(path, origin_ticks, cache, report):
+    """Use the display's common time origin, including for interleaved swaths."""
+    from viewer_insar import smooth
+    info = json.loads(Path(path).with_suffix('.json').read_text())
+    if not info.get('orbit'):
+        raise ValueError('Missing Level-0 orbit metadata. Reprocess with Azimuth Compress to regenerate the sidecar.')
+    epoch = origin_ticks/65536
+    try:
+        files,kind = _orbit_files([path],cache,report)
+        return precise(files[0],info,epoch,kind),kind,files[0]
+    except InterruptedError:
+        raise
+    except (ImportError,OSError,ValueError,ParseError,BadZipFile) as exc:
+        model = 'Smoothed Level-0'
+        # Older decoder builds truncated the attitude timestamp to half seconds
+        # and assigned it to the following whole-second Sentinel-1 POD vector.
+        orbit = info.get('orbit',{})
+        times = np.asarray(orbit.get('gps_seconds',[]),float)
+        if (not orbit.get('time_source') and times.size>=3 and np.all(times%1==.5)
+                and np.median(np.diff(times))==1 and re.search(
+                    r's1[a-d][_-]',str(info.get('source_file','')),re.I)):
+            info = dict(info,orbit=dict(orbit,gps_seconds=times+.5))
+            model += ' (legacy +0.5 s)'
+        report(f'Using {model}…')
+        return smooth(info,epoch),model,str(exc)
+
+
+def _orbit_files(paths, cache, report):
+    """Prefer POEORB and verify coverage and onboard agreement for every pass."""
     cache.mkdir(parents=True,exist_ok=True)
     indices = {}
     errors = []
@@ -95,10 +128,10 @@ def orbit_pair(paths, cache, report):
             if not path:
                 break
             files.append(path)
-        if len(files)==2:
+        if len(files)==len(paths):
             return files,kind
     reason = errors[-1] if errors else 'No matching validity interval.'
-    raise ValueError(f'No verified ESA orbit pair. {reason} Try smoothed onboard or manual files.')
+    raise ValueError(f'No verified ESA orbit coverage. {reason} Try smoothed onboard or manual files.')
 
 
 def bounds(primary, segments):

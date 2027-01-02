@@ -68,6 +68,24 @@ class ViewerTests(unittest.TestCase):
         self.window.deleteLater()
         QTest.qWait(20)
 
+    def test_geocode_after_focus(self):
+        w = self.window
+        self.assertFalse(w.geocode_btn.isEnabled())
+        self.assertFalse(w.settings.auto_geocode.isChecked())
+        self.json.write_text(json.dumps(self.info))
+        w.level = 'azimuth_compressed'
+        w.settings.auto_geocode.setChecked(True)
+        w.jobs = [v.SwathJob('S1',self.path,self.path)]
+        with patch.object(w,'geocode_image') as geocode:
+            w.run_next_swath()
+            geocode.assert_called_once()
+        self.assertTrue(w.geocode_btn.isEnabled())
+        w.clear_data()
+        self.assertFalse(w.geocode_btn.isEnabled())
+        self.json.write_text(json.dumps(dict(self.info,processing_level='raw')))
+        w.load_file(self.path)
+        self.assertFalse(w.geocode_btn.isEnabled())
+
     def test_required_sidecar(self):
         w = self.window
         with patch.object(v.QMessageBox, "critical") as alert:

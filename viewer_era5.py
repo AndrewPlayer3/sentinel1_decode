@@ -65,6 +65,14 @@ def correction(package, paths, track, t, r, dem, progress=lambda f: None):
         grid = RegularGridInterpolator((d['lat'],d['lon'],d['height']),d['delta'])
         geoid = RegularGridInterpolator((d['gy'],d['gx']),d['geoid'])
     delay = np.empty((len(t),len(r),2),np.float32)
+    for rows,lon,lat,h,cosine in ground_blocks(track,t,r,dem,progress):
+        altitude = h-geoid((lat,lon))
+        delay[rows] = (grid((lat,lon,altitude))/cosine[:,None]).reshape(-1,len(r),2)
+    return delay
+
+
+def ground_blocks(track,t,r,dem,progress):
+    """Terrain and vertical LOS projection on the native radar grid."""
     step = max(1,60000//len(r))
     for i in range(0,len(t),step):
         progress(i/len(t))
@@ -72,7 +80,6 @@ def correction(package, paths, track, t, r, dem, progress=lambda f: None):
         normal = project(track,None,time.ravel(),slant.ravel(),terrain=dem,ground=True)
         lon,lat = lonlat(normal)
         h = dem(normal)
-        altitude = h-geoid((lat,lon))
         # Recover ellipsoid point and actual LOS incidence on the local vertical.
         axes = np.array([6378137.,6378137.,6356752.314245])
         xyz = normal*axes**2/np.linalg.norm(normal*axes,axis=1)[:,None]+h[:,None]*normal
@@ -80,8 +87,7 @@ def correction(package, paths, track, t, r, dem, progress=lambda f: None):
         cosine = np.sum(normal*ray,axis=1)/np.linalg.norm(ray,axis=1)
         if np.any(cosine<=0):
             raise ValueError('Invalid incidence angle.')
-        delay[i:i+step] = (grid((lat,lon,altitude))/cosine[:,None]).reshape(*time.shape,2)
-    return delay
+        yield slice(i,i+step),lon,lat,h,cosine
 
 
 def corrected_los(los, delay, reference=None):

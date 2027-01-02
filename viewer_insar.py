@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 import zipfile
+import hashlib
 
 import numpy as np
 from scipy.interpolate import CubicHermiteSpline, RectBivariateSpline
@@ -83,6 +84,12 @@ def lonlat(normal):
 def grid(seg, ny, nx):
     y,x = np.meshgrid(np.linspace(0,seg.rows-1,ny), np.linspace(0,seg.cols-1,nx), indexing='ij')
     return seg.azimuth.start+y.ravel()*seg.azimuth.step, 1000*(seg.slant.start+x.ravel()*seg.slant.step)
+
+
+def cached_dem_path(cache,source,segments,kind):
+    cache.mkdir(parents=True,exist_ok=True)
+    key = hashlib.sha256(repr((source,segments,kind)).encode()).hexdigest()[:24]
+    return cache/f'dem_{key}.tif'
 
 
 def download_dem(path, primary, segments):

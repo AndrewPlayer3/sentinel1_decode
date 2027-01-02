@@ -384,8 +384,10 @@ def write_swath_tiff(path, data, levels, progress):
 class ProcessingSettings(QWidget):
     def __init__(self):
         super().__init__()
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        layout = QHBoxLayout()
+        outer.addLayout(layout)
         self.windows = {}
         for axis in WINDOW_DEFAULTS:
             enabled = QCheckBox(f"{axis.title()} window")
@@ -415,6 +417,18 @@ class ProcessingSettings(QWidget):
         reset = QPushButton("Defaults")
         reset.clicked.connect(self.reset)
         layout.addWidget(reset)
+        mapping = QHBoxLayout()
+        outer.addLayout(mapping)
+        self.auto_geocode = QCheckBox("Geocode after focusing")
+        self.auto_geocode.setToolTip("Automatically retrieve orbit and terrain data after Azimuth Compress")
+        mapping.addWidget(self.auto_geocode)
+        mapping.addWidget(QLabel("Focused map spacing"))
+        self.map_spacing = QSpinBox()
+        self.map_spacing.setRange(5,2000)
+        self.map_spacing.setSuffix(" m")
+        self.map_spacing.setValue(90)
+        mapping.addWidget(self.map_spacing)
+        mapping.addStretch()
 
     def reset(self):
         for axis, (enabled, alpha) in self.windows.items():
@@ -422,6 +436,8 @@ class ProcessingSettings(QWidget):
             alpha.setValue(WINDOW_DEFAULTS[axis])
         self.bandwidth.setValue(330)
         self.compensate_delay.setChecked(False)
+        self.auto_geocode.setChecked(False)
+        self.map_spacing.setValue(90)
 
     def arguments(self, level, swath):
         args = []
@@ -829,6 +845,12 @@ class CF32Viewer(QMainWindow):
         top_bar.addStretch()
         top_bar.addWidget(self.doppler_btn)
         top_bar.addWidget(self.waterfall_btn)
+        self.geocode_btn = QPushButton("Geocode")
+        self.geocode_btn.setToolTip("Map visible focused segments with automatic orbits and DEM. Set spacing in Processing settings.")
+        self.geocode_btn.setEnabled(False)
+        self.geocode_btn.setVisible(comparison is None)
+        self.geocode_btn.clicked.connect(self.geocode_image)
+        tools.addWidget(self.geocode_btn)
         tools.addStretch()
         self.measure_btn = QPushButton("Measure")
         self.measure_btn.setCheckable(True)
@@ -1331,10 +1353,44 @@ class CF32Viewer(QMainWindow):
         plot.setRange(xRange=(0, 1), yRange=(0, 1), padding=0)
         self.doppler_btn.setEnabled(False)
         self.save_btn.setEnabled(False)
+        self.geocode_btn.setEnabled(False)
         self.waterfall_btn.setEnabled(False)
         self.status_label.setText("No file loaded")
         self.setWindowTitle("CF32 Amplitude Viewer")
         self.statusBar().clearMessage()
+
+    def geocode_image(self):
+        if self.jobs or not self.geocode_btn.isEnabled():
+            return
+        from PySide6.QtCore import QStandardPaths
+        from viewer_focused import focused_map
+        from viewer_insar_panel import background
+        from viewer_map_panel import GeographicPanel
+
+        segments = [s for s,tile in self.tiles if tile.isVisible()]
+        if not segments:
+            return
+        origin = min(s.origin_ticks for s,_ in self.tiles)
+        arrays = self.swath_data.copy()
+        paths = {s.swath:Path(arrays[s.swath].filename) for s in segments}
+        cache = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation))/'sentinel1_decode'
+        spacing = self.settings.map_spacing.value()
+        bar = QProgressDialog("Preparing focused map…","Cancel",0,0,self)
+        bar.setWindowModality(Qt.WindowModal)
+        bar.show()
+        try:
+            geo,z,intensity,metadata = background(bar,lambda report: focused_map(
+                paths,origin,segments,arrays,spacing,cache,report))
+            layers = {MODES[0]:display_array(z,MODES[0]),MODES[2]:display_array(z,MODES[2]),
+                      'Multilook intensity (dB)':intensity}
+            panel = GeographicPanel(self,geo,layers,metadata,focused=z)
+            self.show_analysis_window(panel)
+        except InterruptedError:
+            pass
+        except Exception as exc:
+            QMessageBox.warning(self,"Focused geocoding failed",str(exc))
+        finally:
+            bar.close()
 
     def save_tiff(self):
         visible = dict.fromkeys(seg.swath for seg, tile in self.tiles if tile.isVisible())
@@ -1511,9 +1567,11 @@ class CF32Viewer(QMainWindow):
         jobs = self.jobs
         self.set_processing_idle()
         if len(jobs) == 1:
-            self.load_file(jobs[0].saved)
+            loaded = self.load_file(jobs[0].saved)
         else:
-            self.load_swaths(jobs, self.level, Path(self.source).name)
+            loaded = self.load_swaths(jobs, self.level, Path(self.source).name)
+        if loaded and self.settings.auto_geocode.isChecked() and self.level=="azimuth_compressed":
+            self.geocode_image()
 
     def read_writer_output(self):
         # Keep the final save message and recent diagnostics even on verbose runs.
@@ -1671,6 +1729,7 @@ class CF32Viewer(QMainWindow):
             path = Path(filename)
             level, shape, segments = read_grid(path)
             self.display_grids([(path, shape, segments)], level, path.name)
+            return True
         except Exception as e:
             QMessageBox.critical(self, "Error loading file", str(e))
 
@@ -1681,6 +1740,7 @@ class CF32Viewer(QMainWindow):
                 _, shape, segments = read_grid(job.saved, job.swath, level, source)
                 grids.append((job.saved, shape, segments))
             self.display_grids(grids, level, f"{source} • IW1 + IW2 + IW3")
+            return True
         except Exception as e:
             QMessageBox.critical(self, "Error loading swaths", str(e))
 
@@ -1700,6 +1760,7 @@ class CF32Viewer(QMainWindow):
         self.hide_cursor()
         self.target_btn.setChecked(False)
         self.target_btn.setEnabled(level == "azimuth_compressed")
+        self.geocode_btn.setEnabled(self.comparison is None and level == "azimuth_compressed")
         self.spectrum_btn.setEnabled(True)
         self.bursts.setEnabled(True)
         plot = self.amp_view.getView()

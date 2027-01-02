@@ -79,6 +79,7 @@ void S1_Decoder::_write_metadata(const std::string& filename, Level level) const
         // so repeat-pass registration can interpolate in Earth-fixed coordinates.
         info["orbit"] = {
             {"frame", "ECEF"},
+            {"time_source", "pod_preferred"},
             {"gps_seconds", _state_vectors.times},
             {"position_m", _state_vectors.positions},
             {"velocity_m_s", _state_vectors.velocities}

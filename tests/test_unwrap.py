@@ -1,8 +1,9 @@
 import shutil
 import unittest
+from unittest.mock import patch
 import numpy as np
 
-from viewer_unwrap import displacement, mosaic, unwrap
+from viewer_unwrap import displacement, mosaic, unwrap, tile_grid
 from viewer_tops import Overlap
 
 
@@ -36,6 +37,25 @@ class UnwrapTests(unittest.TestCase):
         self.assertGreater(ok.sum(),10000)
         self.assertFalse(labels[:4].any())
         self.assertLess(np.std((phase-true)[ok]),1e-4)
+
+    @patch('viewer_unwrap.os.cpu_count',return_value=12)
+    def test_worker_limits(self,_):
+        self.assertEqual(tile_grid((3654,967)),(4,2))
+        self.assertEqual(tile_grid((3654,967),1),(1,1))
+        self.assertEqual(tile_grid((128,128)),(1,1))
+        self.assertEqual(tile_grid((500,900),2),(1,2))
+
+    @unittest.skipUnless(shutil.which('snaphu'),'SNAPHU not installed')
+    @patch('viewer_unwrap.os.cpu_count',return_value=2)
+    def test_parallel_component_across_seam(self,_):
+        y,x = np.mgrid[:400,:800]
+        true = .07*x+.03*y
+        z = .9*np.exp(1j*true)
+        messages = []
+        phase,labels = unwrap(z,(5,25),.3,status=messages.append)
+        self.assertIn('rebuilding',messages[-1])
+        self.assertTrue(np.all(labels==1))
+        self.assertLess(np.std(phase-true),1e-3)
 
     def test_local_esd(self):
         r = np.linspace(0,1,100)

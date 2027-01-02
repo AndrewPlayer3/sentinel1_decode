@@ -7,10 +7,11 @@ import pyqtgraph as pg
 
 
 class GeographicPanel(QWidget):
-    def __init__(self, parent, grid, layers, metadata, gnss=None):
+    def __init__(self, parent, grid, layers, metadata, gnss=None, focused=None):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle('Geocoded InSAR • WGS84')
+        self.focused = focused
+        self.setWindowTitle('Geocoded InSAR • WGS84' if focused is None else 'Focused image • WGS84')
         self.resize(920,820)
         self.grid,self.layers,self.metadata = grid,layers,metadata
         outer = QVBoxLayout(self)
@@ -23,6 +24,14 @@ class GeographicPanel(QWidget):
         controls.addWidget(self.layer)
         controls.addWidget(QLabel(f"EPSG:4326 • {metadata['spacing_m']} m nominal"))
         controls.addStretch()
+        if focused is not None:
+            orbit = QLabel(metadata['orbit'])
+            orbit.setToolTip(metadata['orbit_details'])
+            controls.addWidget(orbit)
+            complex_save = QPushButton('Complex GeoTIFF…')
+            complex_save.clicked.connect(lambda: self.export(True))
+            controls.addWidget(complex_save)
+            save.setText('All layers GeoTIFF…')
         controls.addWidget(save)
         self.plot = pg.PlotWidget()
         self.plot.setLabel('bottom','Longitude (°)')
@@ -54,9 +63,12 @@ class GeographicPanel(QWidget):
         finite = self.values[np.isfinite(self.values)]
         cmap = 'viridis'
         levels = (0,1)
-        if name.startswith('Wrapped'):
+        if name.startswith(('Magnitude','Multilook')) and finite.size:
+            low,high = np.percentile(finite,[2,98])
+            levels,cmap = (low,max(high,low+.001)),'CET-L1'
+        elif name.startswith('Wrapped'):
             levels,cmap = (-np.pi,np.pi),'CET-C2'
-        elif name.startswith('LOS') and finite.size:
+        elif name.startswith(('LOS','GNSS slant')) and finite.size:
             limit = max(.001,float(np.percentile(abs(finite),99.5)))
             levels,cmap = (-limit,limit),'CET-D1'
         elif name.startswith('Unwrapped') and finite.size:
@@ -82,10 +94,12 @@ class GeographicPanel(QWidget):
             text = f'{v:.6g}' if np.isfinite(v) else 'No data'
             self.readout.setText(f'{x[col]:.6f}° lon  •  {y[row]:.6f}° lat  •  {self.layer.currentText()}  {text}')
 
-    def export(self):
-        path = QFileDialog.getSaveFileName(self,'Export geocoded layers','insar.tif','GeoTIFF (*.tif *.tiff)')[0]
+    def export(self,complex_data=False):
+        default = 'insar.tif' if self.focused is None else ('focused_iq.tif' if complex_data else 'focused.tif')
+        layers = {'Focused I/Q':self.focused} if complex_data else self.layers
+        path = QFileDialog.getSaveFileName(self,'Export geocoded layers',default,'GeoTIFF (*.tif *.tiff)')[0]
         if path:
             try:
-                self.grid.save(path,self.layers,self.metadata)
+                self.grid.save(path,layers,self.metadata)
             except Exception as exc:
                 QMessageBox.warning(self,'GeoTIFF export failed',str(exc))
