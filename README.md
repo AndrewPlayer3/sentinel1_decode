@@ -268,6 +268,31 @@ secondary minus reference path delay to positive-toward LOS. The height grid spa
 GeoTIFF includes the total differential delay and corrected LOS. Radar NPZ also
 separates wet and hydrostatic terms. ERA5 can miss localized atmospheric changes.
 
+#### GNSS validation
+
+After unwrapping, click **Geocode…**, open **GNSS validation**, zoom to the area of interest
+and click **Fetch visible stations**. The viewer uses the [Nevada Geodetic Laboratory](https://geodesy.unr.edu/)
+station catalog and IGS20 daily positions. Downloads use `requests` and stay fresh in the local
+cache for 24 hours. Hover over markers for residuals or click one to select its table row.
+Switch between LOS layers to change the marker colors. **Save CSV…** includes station coordinates,
+source URLs, sampling settings, time windows, east/north/up changes and LOS results in meters.
+
+- Each UTC acquisition date uses three days before through two days after. For pairs less than
+  six days apart the windows shrink to avoid overlap. At least three separate daily positions
+  per window and a consistent antenna height and longitude reference are required.
+- The viewer projects the difference in median positions toward the reference satellite at each site.
+  It compares this with the median of at least five distinct valid radar cells on the geocoded map
+  within 300 m at coherence ≥ 0.40 by default. Adjust the radius or threshold and fetch again
+  to resample. Coarse map spacing can leave too few cells.
+- By default each station uses the median InSAR minus GNSS offset of all other included stations
+  to set its datum. For a fixed independent check, set some roles to **Reference** and leave
+  the validation sites as **Test**. **Exclude** removes a station from both calculations.
+  Each LOS layer gets its own offset. Only test sites contribute to RMSE. These adjustments
+  affect the comparison table only. The source maps and GeoTIFF retain their original datum.
+- Daily GNSS medians can include motion outside the radar acquisition interval. Local deformation,
+  station changes and low coherence can also affect residuals. Credit NGL and the original
+  station data providers when using the measurements.
+
 #### Doppler centroid
 
 For IW azimuth-compressed data, select **Plot Doppler** to compare the fitted Doppler centroid in Hz against slant range in km. The plot uses the swaths or segments selected in the main window. Click a curve or select a burst from the list to see its coefficients. Select **All bursts** to compare the curves again. If an older JSON file lacks the fit, run **Azimuth Compress** and choose **Overwrite** to generate it.

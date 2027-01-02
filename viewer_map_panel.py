@@ -7,7 +7,7 @@ import pyqtgraph as pg
 
 
 class GeographicPanel(QWidget):
-    def __init__(self, parent, grid, layers, metadata):
+    def __init__(self, parent, grid, layers, metadata, gnss=None):
         super().__init__(parent, Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle('Geocoded InSAR • WGS84')
@@ -38,6 +38,15 @@ class GeographicPanel(QWidget):
         self.layer.currentIndexChanged.connect(self.draw)
         self.plot.scene().sigMouseMoved.connect(self.inspect)
         save.clicked.connect(self.export)
+        if gnss is not None and 'LOS toward satellite (m)' in layers:
+            from viewer_gnss_panel import StationPanel
+            self.stations = StationPanel(self,*gnss)
+            self.stations.hide()
+            outer.addWidget(self.stations)
+            button = QPushButton('GNSS validation')
+            button.setCheckable(True)
+            button.toggled.connect(self.stations.setVisible)
+            controls.insertWidget(3,button)
 
     def draw(self):
         name = self.layer.currentText()

@@ -263,7 +263,8 @@ class InSARPanel(QWidget):
                 layers['ERA5 delay B − A (m)'] = self.era5.sum(axis=-1)
                 layers['LOS ERA5 corrected (m)'] = corrected_los(
                     layers['LOS toward satellite (m)'],self.era5,self.reference)
-            GeographicPanel(self,grid,layers,metadata).show()
+            gnss = (tuple(self.comparison.paths),self.primary,float(t.mean()),self.cache)
+            GeographicPanel(self,grid,layers,metadata,gnss).show()
         except InterruptedError:
             pass
         except Exception as exc:
