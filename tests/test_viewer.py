@@ -16,6 +16,29 @@ except ModuleNotFoundError as exc:
 
 
 class ViewerTests(unittest.TestCase):
+    def test_insar_download_controls(self):
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QWidget
+        from viewer_insar_panel import InSARPanel
+        parent = QWidget()
+        parent.paths = [Path('A.cf32'),Path('B.cf32')]
+        parent.panes = [SimpleNamespace(tiles=[(SimpleNamespace(rows=100,cols=100),None)])]
+        panel = InSARPanel(parent)
+        self.assertFalse(panel.auto_orbits.isChecked())
+        self.assertFalse(panel.auto_era5.isChecked())
+        panel.auto_orbits.setChecked(True)
+        self.assertFalse(panel.orbit.isEnabled())
+        panel.auto_era5.setChecked(True)
+        self.assertEqual(panel.terrain.currentText(),'Automatic DEM')
+        panel.auto_era5.setChecked(False)
+        self.assertEqual(panel.terrain.currentIndex(),0)
+        panel.terrain.setCurrentIndex(1)
+        panel.auto_era5.setChecked(True)
+        self.assertEqual(panel.terrain.currentIndex(),1)
+        panel.terrain.setCurrentIndex(0)
+        self.assertFalse(panel.auto_era5.isChecked())
+        parent.close()
+
     @classmethod
     def setUpClass(cls):
         cls.app = v.QApplication.instance() or v.QApplication([])

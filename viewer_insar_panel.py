@@ -1,13 +1,47 @@
 """InSAR controls and linked radar-grid displays for registered repeat passes."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from pathlib import Path
+from queue import SimpleQueue
+from threading import Event
 import numpy as np
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import Qt, QRectF, QStandardPaths, QEventLoop, QTimer
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton,
-    QComboBox, QLabel, QFileDialog, QMessageBox, QProgressDialog, QSpinBox, QDoubleSpinBox)
+    QCheckBox, QComboBox, QLabel, QFileDialog, QMessageBox, QProgressDialog, QSpinBox, QDoubleSpinBox)
 
 import pyqtgraph as pg
+from viewer_downloads import bounds, orbit_pair, weather_pair
+from viewer_era5 import correction, corrected_los
 from viewer_unwrap import mosaic, unwrap, displacement
 from viewer_insar import download_dem, open_dem, orbits, interferogram
+
+
+def background(bar, task):
+    """Run network and preparation work without blocking Qt or touching widgets off-thread."""
+    messages = SimpleQueue()
+    cancelled = Event()
+    loop = QEventLoop()
+    timer = QTimer()
+    def report(message):
+        if cancelled.is_set():
+            raise InterruptedError
+        if message:
+            messages.put(message)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(task,report)
+        def poll():
+            if bar.wasCanceled():
+                cancelled.set()
+            while not messages.empty():
+                bar.setLabelText(messages.get())
+            if future.done():
+                loop.quit()
+        timer.timeout.connect(poll)
+        timer.start(100)
+        loop.exec()
+        timer.stop()
+        report(None)
+        return future.result()
 
 
 class InSARPanel(QWidget):
@@ -22,8 +56,17 @@ class InSARPanel(QWidget):
         layout.addLayout(controls)
         self.orbit = QComboBox()
         self.orbit.addItems(['Smoothed onboard','Precise POEORB pair…','Restituted RESORB pair…'])
+        self.cache = Path(QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation))/'sentinel1_decode'
+        self.auto_orbits = QCheckBox('Auto orbits')
+        self.auto_orbits.setToolTip('Download a verified ESA POEORB pair, falling back to RESORB')
+        self.auto_orbits.toggled.connect(self.orbit.setDisabled)
+        self.auto_era5 = QCheckBox('ERA5 correction')
+        self.auto_era5.setToolTip('Download weather (~1 GB per new pair), unwrap with SNAPHU and correct LOS')
         self.terrain = QComboBox()
-        self.terrain.addItems(['WGS84 ellipsoid','Local DEM…','Download DEM…'])
+        self.terrain.addItems(['WGS84 ellipsoid','Local DEM…','Download DEM…','Automatic DEM'])
+        self.implicit_dem = False
+        self.auto_era5.toggled.connect(self.toggle_weather)
+        self.terrain.currentIndexChanged.connect(self.terrain_changed)
         self.terrain.setToolTip('EPSG:4326 GeoTIFF with heights above the WGS84 ellipsoid in meters')
         run = QPushButton('Generate maps')
         run.clicked.connect(self.generate)
@@ -35,7 +78,7 @@ class InSARPanel(QWidget):
         self.save = QPushButton('Save NPZ…')
         self.save.clicked.connect(self.export)
         self.save.setEnabled(False)
-        for widget in (self.orbit,self.terrain,run,QLabel('Mask phase below'),self.threshold,self.save):
+        for widget in (self.auto_orbits,self.orbit,self.terrain,self.auto_era5,run,QLabel('Mask phase below'),self.threshold,self.save):
             controls.addWidget(widget)
         pooling = QHBoxLayout()
         layout.addLayout(pooling)
@@ -65,14 +108,18 @@ class InSARPanel(QWidget):
         self.solve.setEnabled(False)
         self.solve.clicked.connect(self.run_snaphu)
         self.layer = QComboBox()
-        self.layer.addItems(['Wrapped phase','Unwrapped phase','LOS displacement','Components'])
+        self.layer.addItems(['Wrapped phase','Unwrapped phase','LOS displacement','Components','ERA5 LOS'])
+        self.weather = QPushButton('Load ERA5…')
+        self.weather.setToolTip('After unwrapping with a DEM, load a pair from viewer_era5.py')
+        self.weather.clicked.connect(self.load_era5)
+        self.clear_weather()
         self.layer.setEnabled(False)
         self.layer.currentIndexChanged.connect(self.redraw)
         self.reset_ref = QPushButton('Use component median')
         self.reset_ref.setEnabled(False)
         self.reset_ref.clicked.connect(self.reset_reference)
         self.readout = QLabel()
-        for widget in (self.solve,self.layer,self.reset_ref,self.readout):
+        for widget in (self.solve,self.weather,self.layer,self.reset_ref,self.readout):
             actions.addWidget(widget)
         actions.addStretch()
         self.solution = None
@@ -95,13 +142,25 @@ class InSARPanel(QWidget):
         self.luts = [pg.colormap.get(name).getLookupTable(nPts=256)
                      for name in ('CET-C2','viridis')]
 
+    def toggle_weather(self, enabled):
+        if enabled and self.terrain.currentIndex()==0:
+            self.terrain.setCurrentIndex(3)
+            self.implicit_dem = True
+        elif not enabled and self.implicit_dem:
+            self.terrain.setCurrentIndex(0)
+
+    def terrain_changed(self, index):
+        self.implicit_dem = False
+        if index==0:
+            self.auto_era5.setChecked(False)
+
     def generate(self):
         c = self.comparison
         segments = [s for s,_ in c.panes[0].tiles]
         looks = self.az_looks.value(), self.rg_looks.value()
         kind = (None,'POEORB','RESORB')[self.orbit.currentIndex()]
         files = []
-        if self.orbit.currentIndex():
+        if not self.auto_orbits.isChecked() and self.orbit.currentIndex():
             for label,path in zip('AB',c.paths):
                 name = QFileDialog.getOpenFileName(self,f'{kind} for {label} • {path.name}',
                                                    '', 'Orbit (*.EOF *.eof *.zip *.ZIP)')[0]
@@ -110,7 +169,7 @@ class InSARPanel(QWidget):
                 files.append(name)
         terrain = self.terrain.currentIndex()
         name = ''
-        if terrain:
+        if terrain in (1,2):
             dialog = QFileDialog.getOpenFileName if terrain==1 else QFileDialog.getSaveFileName
             name = dialog(self,'WGS84 ellipsoidal heights • EPSG:4326','','GeoTIFF (*.tif *.tiff)')[0]
             if not name:
@@ -126,11 +185,17 @@ class InSARPanel(QWidget):
                 raise InterruptedError
         try:
             update(0)
+            if self.auto_orbits.isChecked():
+                files,kind = background(bar,lambda report: orbit_pair(c.paths,self.cache,report))
             tracks = orbits(c.paths,segments,files,kind)
-            if terrain==2:
+            if terrain==3:
+                self.cache.mkdir(parents=True,exist_ok=True)
+                key = hashlib.sha256(repr((c.paths[0],segments,kind)).encode()).hexdigest()[:24]
+                name = str(self.cache/f'dem_{key}.tif')
+            if terrain==2 or (terrain==3 and not Path(name).exists()):
                 bar.setLabelText('Downloading Copernicus DEM and converting heights…')
                 update(0)
-                download_dem(Path(name),tracks[0],segments)
+                background(bar,lambda report: download_dem(Path(name),tracks[0],segments))
             dem = open_dem(name) if terrain else None
             for s in segments:
                 bar.setLabelText(f'Processing {s.swath} burst {s.index}')
@@ -139,6 +204,7 @@ class InSARPanel(QWidget):
                 a,b = [p.swath_data[s.swath][sl] for p in c.panes]
                 results.append(interferogram(a,b,s,tracks,dem,update,looks))
                 done += s.rows
+            self.clear_weather()
             self.solution = None
             self.reference = None
             self.results = results
@@ -154,11 +220,16 @@ class InSARPanel(QWidget):
             self.looks = looks
             self.model = kind or "smooth"
             self.sources = [str(p) for p in c.paths]+files+[name]
-            self.status.setText(f'{self.orbit.currentText()} • {Path(name).name if name else "WGS84"}'
+            self.status.setText(f'{kind or self.orbit.currentText()} • {Path(name).name if name else "WGS84"}'
                                 f' • {len(results)} bursts • {looks[0]} × {looks[1]} • A × conjugate B')
             self.redraw()
             self.plots[0].autoRange()
             self.save.setEnabled(True)
+            if self.auto_era5.isChecked():
+                bar.close()
+                self.run_snaphu()
+                if self.solution is not None:
+                    self.download_weather(segments)
         except InterruptedError:
             return
         except Exception as exc:
@@ -187,6 +258,11 @@ class InSARPanel(QWidget):
                             radar_frequency_hz=self.frequency)
             if self.solution is not None:
                 metadata['unwrap_threshold'] = self.solve_threshold
+            if self.era5 is not None:
+                metadata['era5_file'] = self.era5_file
+                layers['ERA5 delay B − A (m)'] = self.era5.sum(axis=-1)
+                layers['LOS ERA5 corrected (m)'] = corrected_los(
+                    layers['LOS toward satellite (m)'],self.era5,self.reference)
             GeographicPanel(self,grid,layers,metadata).show()
         except InterruptedError:
             pass
@@ -209,12 +285,13 @@ class InSARPanel(QWidget):
             t,r,z = mosaic(self.results)
             threshold = self.threshold.value()
             phase,labels = unwrap(z,self.looks,threshold,check)
+            self.weather.setEnabled(bool(self.dem_path))
             self.solution = t,r,phase,labels
             self.solve_threshold = threshold
             self.reference = None
             self.layer.setEnabled(True)
             self.reset_ref.setEnabled(True)
-            self.layer.setCurrentIndex(2)
+            self.layer.setCurrentIndex(2 if self.era5 is None else 4)
             self.redraw()
         except InterruptedError:
             pass
@@ -223,12 +300,62 @@ class InSARPanel(QWidget):
         finally:
             bar.close()
 
+    def clear_weather(self):
+        self.era5 = None
+        self.weather.setEnabled(False)
+        self.layer.model().item(4).setEnabled(False)
+
+    def download_weather(self,segments):
+        bar = QProgressDialog('Preparing ERA5…','Cancel',0,0,self)
+        bar.setWindowModality(Qt.WindowModal)
+        bar.show()
+        try:
+            extent = bounds(self.primary,segments)
+            package = background(bar,lambda report: weather_pair(
+                self.comparison.paths,extent,self.cache,report))
+        except InterruptedError:
+            return
+        except Exception as exc:
+            QMessageBox.warning(self,'ERA5 download failed',str(exc))
+            return
+        finally:
+            bar.close()
+        self.apply_weather(str(package))
+
+    def load_era5(self):
+        name = QFileDialog.getOpenFileName(self,'ERA5 delay for this pair','','ERA5 (*.npz)')[0]
+        if name:
+            self.apply_weather(name)
+
+    def apply_weather(self,name):
+        bar = QProgressDialog('Projecting ERA5 delays…','Cancel',0,1000,self)
+        bar.setWindowModality(Qt.WindowModal)
+        bar.setMinimumDuration(0)
+        def advance(f):
+            bar.setValue(round(f*1000))
+            if bar.wasCanceled():
+                raise InterruptedError
+        try:
+            t,r = self.solution[:2]
+            delay = correction(name,self.comparison.paths,self.primary,t,r,
+                               open_dem(self.dem_path),advance)
+            self.era5,self.era5_file = delay,name
+            self.layer.model().item(4).setEnabled(True)
+            self.layer.setCurrentIndex(4)
+            self.redraw()
+        except InterruptedError:
+            pass
+        except Exception as exc:
+            QMessageBox.warning(self,'ERA5 correction failed',str(exc))
+        finally:
+            bar.close()
+
     def reset_reference(self):
         self.reference = None
         self.redraw()
 
     def pick_reference(self,event):
-        if self.solution is None or self.layer.currentIndex()!=2 or event.button()!=Qt.LeftButton:
+        if self.solution is None or self.layer.currentIndex() not in (2,4) or event.button()!=Qt.LeftButton:
             return
         t,r,phase,labels = self.solution
         point = self.plots[0].getViewBox().mapSceneToView(event.scenePos())
@@ -241,9 +368,12 @@ class InSARPanel(QWidget):
     def show_solution(self):
         t,r,phase,labels = self.solution
         mode = self.layer.currentIndex()
-        if mode==2:
+        if mode in (2,4):
             values = displacement(phase,labels,self.frequency,self.reference)
             title = 'Relative LOS (m) • positive toward satellite'
+            if mode==4:
+                values = corrected_los(values,self.era5,self.reference)
+                title = 'ERA5 corrected • '+title
             limit = max(.001,float(np.nanpercentile(abs(values),99.5)))
             levels = (-limit,limit)
             lut = pg.colormap.get('CET-D1').getLookupTable(nPts=256)
@@ -265,7 +395,7 @@ class InSARPanel(QWidget):
         plot.addItem(item)
         plot.setTitle(f'{title}  [{levels[0]:.3g}, {levels[1]:.3g}]')
         note = f'Mask {self.solve_threshold:.2f} • rerun to change'
-        if mode==2:
+        if mode in (2,4):
             note += ' • click to set zero'
             if self.reference is None:
                 note += ' • largest component median'
@@ -310,6 +440,11 @@ class InSARPanel(QWidget):
                               component_id=labels,unwrap_threshold=self.solve_threshold,
                               reference_rc=self.reference or (-1,-1),radar_frequency_hz=self.frequency,
                               los_toward_m=displacement(phase,labels,self.frequency,self.reference))
+                if self.era5 is not None:
+                    arrays.update(era5_file=self.era5_file,era5_dry_b_minus_a_m=self.era5[...,0],
+                                  era5_wet_b_minus_a_m=self.era5[...,1],
+                                  los_era5_toward_m=corrected_los(
+                                      arrays['los_toward_m'],self.era5,self.reference))
             try:
                 np.savez(path,sources=self.sources,orbit_model=self.model,
                          azimuth_looks=self.looks[0],range_looks=self.looks[1],**arrays)

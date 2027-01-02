@@ -28,6 +28,7 @@ class InterferometryTests(unittest.TestCase):
             path = Path(tmp)/'orbit.zip'
             with zipfile.ZipFile(path,'w') as z:
                 z.writestr('pass.EOF',xml)
+                z.writestr('archive/pass.EOF',xml)
             o = precise(path,self.info,10)
             np.testing.assert_allclose(o(1),[7078137,0,82500])
             eof = Path(tmp)/'pass.EOF'
@@ -37,6 +38,15 @@ class InterferometryTests(unittest.TestCase):
                 precise(eof,self.info,10,'POEORB')
             self.info['orbit']['gps_seconds'][-1] += 1
             with self.assertRaisesRegex(ValueError,'cover'):
+                precise(path,self.info,10)
+
+    def test_conflicting_orbit_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'pair.zip'
+            with zipfile.ZipFile(path,'w') as archive:
+                archive.writestr('a.EOF','a')
+                archive.writestr('b.EOF','b')
+            with self.assertRaisesRegex(ValueError,'distinct'):
                 precise(path,self.info,10)
 
     def test_interferogram_sign_and_coherence(self):

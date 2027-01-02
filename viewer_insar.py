@@ -28,8 +28,14 @@ def precise(path, info, epoch, expected=None):
     """Read an Earth Explorer POEORB or RESORB in GPS seconds relative to this acquisition."""
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as archive:
-            name, = [n for n in archive.namelist() if n.upper().endswith('.EOF')]
-            root = ET.fromstring(archive.read(name))
+            # Some ESA archives include the same EOF at the root and in a subfolder.
+            members = [m for m in archive.infolist() if m.filename.upper().endswith('.EOF')]
+            if not members:
+                raise ValueError('No EOF in orbit archive.')
+            payload = archive.read(members[0])
+            if any(archive.read(m) != payload for m in members[1:]):
+                raise ValueError('Multiple distinct EOF files in orbit archive.')
+            root = ET.fromstring(payload)
     else:
         root = ET.parse(path).getroot()
     for el in root.iter():

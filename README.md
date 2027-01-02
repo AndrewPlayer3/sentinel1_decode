@@ -203,6 +203,8 @@ Click either image for both row analyses or **Shift+click** for both column anal
 
 Open **Compare** with two registered repeat-pass IW CF32 files, then click **InSAR… → Generate maps**. Use the same swath and polarization and leave automatic registration enabled. Pan and zoom the linked phase and coherence plots together. The phase mask defaults to 0.30 and only changes the display.
 
+Check **Auto orbits** before **Generate maps** to download a matched [ESA orbit pair](https://step.esa.int/auxdata/orbits/Sentinel-1/). The viewer prefers POEORB and tries RESORB if either precise file is unavailable or fails validation. The status line reports the orbit type used. If neither pair validates, choose local or onboard orbits. Automatic orbit downloads require `requests` and no credentials.
+
 **Smoothed onboard** is the default. It fits cubic ECEF velocities, integrates them and anchors the result to the mean recorded position. This works offline. Choose **Precise POEORB pair…** or **Restituted RESORB pair…** to supply Earth-fixed Sentinel-1 orbit files. Select one EOF or single-EOF ZIP per acquisition in A then B order. Both files must match the selected type. [ESA restituted orbits](https://step.esa.int/auxdata/orbits/Sentinel-1/RESORB/) can be used while precise orbits are pending. Check coverage and satellite at the [ESA orbit archive](https://step.esa.int/auxdata/orbits/Sentinel-1/POEORB/). The reader checks timestamps and track agreement. The orbit choice affects phase prediction on the same registered data. It leaves focusing, registration and ESD unchanged.
 
 The default removes the WGS84 ellipsoid contribution. **Local DEM…** requires an EPSG:4326 GeoTIFF containing heights above the WGS84 ellipsoid in meters, with coverage beyond the swath edges. **Download DEM…** uses [HyP3](https://github.com/ASFHyP3/hyp3-lib/blob/develop/src/hyp3lib/dem.py#L71) to prepare a buffered Copernicus GLO-30 GeoTIFF with geoid conversion. Reuse the saved TIFF offline. Install GDAL for local files and hyp3lib for downloads with `conda install -c conda-forge gdal` followed by `python -m pip install hyp3lib`. Downloads require internet access. Terrain intersection can fail in steep terrain. Invalid cells are masked.
@@ -238,6 +240,33 @@ In **Compare → InSAR**, generate the maps, optionally unwrap and set a LOS ref
 The viewer uses the reference orbit selected for map generation and the same ellipsoid or DEM. At each geographic pixel center it solves for zero-Doppler time and slant range and samples the nearest mosaic cell. This avoids interpolating across phase wraps and component boundaries. WGS84 longitude and latitude are in degrees (EPSG:4326). Spacing is nominal at the swath center, with a 90 m default. Finer spacing increases file size without increasing the native resolution. Polar and antimeridian-crossing grids are unsupported.
 
 The float32 GeoTIFF requires GDAL. Bands are coherence and wrapped phase (radians), followed after SNAPHU by unwrapped phase (radians), component ID and LOS displacement (meters, positive toward the satellite). NaN marks no data. The wrapped band preserves the samples before display masking. The LOS reference is unchanged and only its connected component has displacement. DEM correction does not resolve radar layover or shadow.
+
+#### Optional ERA5 tropospheric correction
+
+Check **ERA5 correction** before **Generate maps**. The viewer selects **Automatic DEM** when starting from the ellipsoid, downloads the terrain, runs SNAPHU, and opens **ERA5 LOS**. You can also select a local DEM. Choosing the ellipsoid turns correction off. Automatic orbit selection is independent.
+
+Automatic correction uses final hourly [ARCO ERA5](https://github.com/google-research/arco-era5) fields and EGM2008. Install SNAPHU, GDAL with Zarr and Blosc support, `requests` and `hyp3lib`. No CDS login is needed. Budget about 1 GB of weather downloads for a new pair plus the DEM. Global weather chunks are temporary. Regional fields, prepared delays, automatic DEMs and orbit files are reused in the system cache under `sentinel1_decode` (on macOS, `~/Library/Caches/sentinel1_decode`). If final data is unavailable for a recent pass, the uncorrected maps remain accessible. Automatic preparation excludes antimeridian crossings.
+
+For manual processing of a CF32 pair with a DEM, prepare a delay file in the same A/B order as Compare.
+Use a regional [ERA5 pressure-level NetCDF](https://cds.climate.copernicus.eu/datasets/reanalysis-era5-pressure-levels)
+with all 37 levels and the UTC hours bracketing both acquisition midpoints. Include temperature
+(`t`, K), specific humidity (`q`, kg/kg) and geopotential (`z`, m²/s²). Provide a north-up
+EGM2008 geoid separation GeoTIFF in meters with WGS84 longitude and latitude. Both grids
+must extend beyond the entire radar mosaic. Preparation requires xarray and a NetCDF reader.
+
+```sh
+python viewer_era5.py reference.cf32 secondary.cf32 weather.nc geoid.tif pair_era5.npz
+```
+
+After **Unwrap with SNAPHU**, click **Load ERA5…** and select the prepared file.
+Switch between **LOS displacement** and **ERA5 LOS**. Click a reliable pixel to give
+both layers the same zero point. Otherwise each uses its own largest-component median.
+The viewer interpolates hydrostatic and wet delays to the scene times and terrain heights,
+projects along the local radar look direction using a secant approximation, and adds the
+secondary minus reference path delay to positive-toward LOS. The height grid spans
+−500 to 9000 m above the geoid. Unwrapped phase and coherence remain unchanged.
+GeoTIFF includes the total differential delay and corrected LOS. Radar NPZ also
+separates wet and hydrostatic terms. ERA5 can miss localized atmospheric changes.
 
 #### Doppler centroid
 
